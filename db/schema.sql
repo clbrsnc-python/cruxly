@@ -91,7 +91,17 @@ INSERT INTO public.sources (id, name, language, default_geography, direct_rss_ur
     ('src-bartaman', 'Bartaman', 'bn', 'State', ARRAY['https://bartamanpatrika.com/rss.xml'], ARRAY['https://news.google.com/rss/search?q=site:bartamanpatrika.com&hl=bn&gl=IN&ceid=IN:bn'], '404_discovery_only', 'inaccessible', 'Direct RSS returned HTTP 404.', FALSE),
     ('src-ei-samay', 'Ei Samay', 'bn', 'State', ARRAY['https://eisamay.com/rss.xml'], ARRAY['https://news.google.com/rss/search?q=site:eisamay.com&hl=bn&gl=IN&ceid=IN:bn'], '410_discovery_only', 'inaccessible', 'Direct RSS returned HTTP 410.', FALSE),
     ('src-aajkaal', 'Aajkaal', 'bn', 'State', ARRAY['https://www.aajkaal.in/rss.xml'], ARRAY['https://news.google.com/rss/search?q=site:aajkaal.in&hl=bn&gl=IN&ceid=IN:bn'], '404_discovery_only', 'inaccessible', 'Direct RSS returned HTTP 404.', FALSE),
-    ('src-punjab-kesari', 'Punjab Kesari', 'hi', 'National', ARRAY['https://www.punjabkesari.in/rss.xml'], ARRAY['https://news.google.com/rss/search?q=site:punjabkesari.in&hl=hi&gl=IN&ceid=IN:hi'], '404_discovery_only', 'inaccessible', 'Hindi source (original Hindi headline + direct link ONLY). Direct RSS returned HTTP 404.', FALSE)
+    ('src-punjab-kesari', 'Punjab Kesari', 'hi', 'National', ARRAY['https://www.punjabkesari.in/rss.xml'], ARRAY['https://news.google.com/rss/search?q=site:punjabkesari.in&hl=hi&gl=IN&ceid=IN:hi'], '404_discovery_only', 'inaccessible', 'Hindi source (original Hindi headline + direct link ONLY). Direct RSS returned HTTP 404.', FALSE),
+    ('src-tv9-bangla', 'TV9 Bangla', 'bn', 'State', ARRAY['https://tv9bangla.com/feed'], ARRAY[]::TEXT[], '200_ok', 'approved', 'Direct official Bengali RSS verified (HTTP 200).', TRUE),
+    ('src-zee-24-ghanta', 'Zee 24 Ghanta', 'bn', 'State', ARRAY['https://zeenews.india.com/bengali/rss.xml'], ARRAY[]::TEXT[], '200_ok', 'approved', 'Direct official Bengali RSS verified (HTTP 200).', TRUE),
+    ('src-bbc-bangla', 'BBC News Bangla', 'bn', 'International', ARRAY['https://feeds.bbci.co.uk/bengali/rss.xml'], ARRAY[]::TEXT[], '200_ok', 'approved', 'Direct official Bengali RSS verified (HTTP 200).', TRUE),
+    ('src-economic-times', 'The Economic Times', 'en', 'National', ARRAY['https://economictimes.indiatimes.com/rssfeedstopstories.cms'], ARRAY[]::TEXT[], '200_ok', 'approved', 'Direct official RSS verified (HTTP 200).', TRUE),
+    ('src-livemint', 'LiveMint', 'en', 'National', ARRAY['https://www.livemint.com/rss/news'], ARRAY[]::TEXT[], '200_ok', 'approved', 'Direct official RSS verified (HTTP 200).', TRUE),
+    ('src-ndtv', 'NDTV', 'en', 'National', ARRAY['https://feeds.feedburner.com/ndtvnews-india-news'], ARRAY[]::TEXT[], '200_ok', 'approved', 'Direct official RSS verified (HTTP 200).', TRUE),
+    ('src-bbc-india', 'BBC News (India)', 'en', 'International', ARRAY['https://feeds.bbci.co.uk/news/world/asia/india/rss.xml'], ARRAY[]::TEXT[], '200_ok', 'approved', 'Direct official RSS verified (HTTP 200).', TRUE),
+    ('src-al-jazeera', 'Al Jazeera', 'en', 'International', ARRAY['https://www.aljazeera.com/xml/rss/all.xml'], ARRAY[]::TEXT[], '200_ok', 'approved', 'Direct official RSS verified (HTTP 200).', TRUE),
+    ('src-amar-ujala', 'Amar Ujala', 'hi', 'National', ARRAY['https://www.amarujala.com/rss/india-news.xml'], ARRAY[]::TEXT[], '200_ok', 'approved', 'Hindi source: displays original Hindi headline + direct link ONLY per DPR.', TRUE),
+    ('src-bbc-hindi', 'BBC Hindi', 'hi', 'International', ARRAY['https://feeds.bbci.co.uk/hindi/rss.xml'], ARRAY[]::TEXT[], '200_ok', 'approved', 'Hindi source: displays original Hindi headline + direct link ONLY per DPR.', TRUE)
 ON CONFLICT (id) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS public.stories (

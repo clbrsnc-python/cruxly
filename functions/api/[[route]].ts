@@ -483,14 +483,16 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       direct_rss_urls?: string[];
       discovery_rss_urls?: string[];
       legal_status?: string;
+      clearance_notes?: string;
       legal_notes?: string;
       is_active?: boolean;
     };
     const name = (body.name || '').trim();
     if (!name) return json({ error: 'Source name is required.' }, 400);
     const id = `src-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36)}`;
+    const notes = body.clearance_notes ?? body.legal_notes ?? '';
     const rows = await sql`
-      INSERT INTO sources (id, name, language, default_geography, direct_rss_urls, discovery_rss_urls, direct_feed_status, legal_status, legal_notes, is_active)
+      INSERT INTO sources (id, name, language, default_geography, direct_rss_urls, discovery_rss_urls, direct_rss_status, legal_status, clearance_notes, is_active)
       VALUES (
         ${id},
         ${name},
@@ -500,7 +502,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         ${body.discovery_rss_urls || []},
         'pending_check',
         ${body.legal_status || 'pending_review'},
-        ${body.legal_notes || ''},
+        ${notes},
         ${Boolean(body.is_active)}
       )
       RETURNING *
@@ -516,14 +518,16 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const body = (await request.json()) as {
       is_active?: boolean;
       legal_status?: string;
+      clearance_notes?: string;
       legal_notes?: string;
       direct_rss_urls?: string[];
     };
+    const notes = body.clearance_notes ?? body.legal_notes ?? null;
     const rows = await sql`
       UPDATE sources
       SET is_active = COALESCE(${typeof body.is_active === 'boolean' ? body.is_active : null}, is_active),
           legal_status = COALESCE(${body.legal_status || null}, legal_status),
-          legal_notes = COALESCE(${body.legal_notes ?? null}, legal_notes),
+          clearance_notes = COALESCE(${notes}, clearance_notes),
           direct_rss_urls = COALESCE(${body.direct_rss_urls ?? null}, direct_rss_urls)
       WHERE id = ${id}
       RETURNING *

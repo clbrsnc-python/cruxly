@@ -89,6 +89,35 @@ def get_db_connection():
 
 
 def load_active_sources(conn) -> list[dict[str, Any]]:
+    with conn.cursor() as cur:
+        for s in DPR_SOURCES:
+            src_id = s.get("id")
+            if not src_id or s["name"].lower() in BLOCKED_SOURCES:
+                continue
+            cur.execute(
+                """
+                INSERT INTO sources (
+                    id, name, language, default_geography, direct_rss_urls,
+                    discovery_rss_urls, direct_rss_status, legal_status, clearance_notes, is_active
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (id) DO NOTHING
+                """,
+                (
+                    src_id,
+                    s["name"],
+                    s["language"],
+                    s["geography"],
+                    s["direct_rss_urls"],
+                    [],
+                    "200_ok" if s["is_active"] else "unknown",
+                    s["legal_status"],
+                    s.get("clearance_notes", "Direct official RSS verified (HTTP 200)."),
+                    bool(s["is_active"]),
+                ),
+            )
+    conn.commit()
+
     with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
         cur.execute(
             """
