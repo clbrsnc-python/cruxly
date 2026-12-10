@@ -7,6 +7,8 @@ interface CfEnv {
   SESSION_SECRET?: string;
   SUPER_ADMIN_EMAIL?: string;
   APP_URL?: string;
+  GITHUB_DISPATCH_TOKEN?: string;
+  GITHUB_REPO?: string;
 }
 
 interface PagesContext {
@@ -251,6 +253,14 @@ export async function onRequest(context: PagesContext): Promise<Response> {
 
   if (route === 'stories' && method === 'GET') {
     if (!currentUser) return json({ error: 'Unauthorized' }, 401);
+    const edition = url.searchParams.get('edition') || '';
+    const geography = url.searchParams.get('geography') || '';
+    const genre = url.searchParams.get('genre') || '';
+    const source = url.searchParams.get('source') || '';
+    const keyword = (url.searchParams.get('keyword') || '').trim().toLowerCase();
+    const dateFrom = isApproved ? url.searchParams.get('dateFrom') || '' : '';
+    const dateTo = isApproved ? url.searchParams.get('dateTo') || '' : '';
+
     const rows = await sql`
       SELECT s.id, s.headline_en,
              CASE WHEN ${isApproved} THEN s.headline_bn ELSE NULL END AS headline_bn,
@@ -268,11 +278,38 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       FROM stories s
       LEFT JOIN story_references r ON r.story_id = s.id
       WHERE s.status = 'published' AND s.expires_at > NOW()
+        AND (${edition === ''} OR s.edition_slot = ${edition})
+        AND (${geography === ''} OR s.geography = ${geography})
+        AND (${genre === ''} OR s.primary_genre = ${genre} OR ${genre} = ANY(s.secondary_genres))
+        AND (${dateFrom === ''} OR s.published_at >= ${dateFrom || '1970-01-01'}::timestamptz)
+        AND (${dateTo === ''} OR s.published_at <= (${dateTo || '2999-01-01'}::date + INTERVAL '1 day'))
       GROUP BY s.id
       ORDER BY s.is_breaking DESC, s.published_at DESC
-      LIMIT 60
+      LIMIT 100
     `;
-    return json({ stories: rows, total: rows.length, tier: isApproved ? 'approved' : 'basic' });
+
+    type CfStoryRow = {
+      headline_en?: string;
+      headline_bn?: string | null;
+      summary_en?: { brief?: string; standard?: string };
+      summary_bn?: { brief?: string; standard?: string } | null;
+      references?: Array<{ source_name: string }>;
+    };
+
+    let filtered = rows as CfStoryRow[];
+    if (source) {
+      filtered = filtered.filter((st) =>
+        (st.references || []).some((ref) => ref.source_name === source),
+      );
+    }
+    if (keyword) {
+      filtered = filtered.filter((st) => {
+        const hay = `${st.headline_en || ''} ${st.headline_bn || ''} ${st.summary_en?.brief || ''} ${st.summary_en?.standard || ''} ${st.summary_bn?.brief || ''}`.toLowerCase();
+        return hay.includes(keyword);
+      });
+    }
+
+    return json({ stories: filtered.slice(0, 60), total: filtered.length, tier: isApproved ? 'approved' : 'basic' });
   }
 
   const storyDetailMatch = route.match(/^stories\/([a-zA-Z0-9-]+)$/);
@@ -437,16 +474,222 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     return json({ sources });
   }
 
+  if (route === 'admin/sources' && method === 'POST') {
+    if (!hasRole(currentUser, ['news_sources_admin'])) return json({ error: 'Forbidden' }, 403);
+    const body = (await request.json()) as {
+      name?: string;
+      language?: string;
+      default_geography?: string;
+      direct_rss_urls?: string[];
+      discovery_rss_urls?: string[];
+      legal_status?: string;
+      legal_notes?: string;
+      is_active?: boolean;
+    };
+    const name = (body.name || '').trim();
+    if (!name) return json({ error: 'Source name is required.' }, 400);
+    const id = `src-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36)}`;
+    const rows = await sql`
+      INSERT INTO sources (id, name, language, default_geography, direct_rss_urls, discovery_rss_urls, direct_feed_status, legal_status, legal_notes, is_active)
+      VALUES (
+        ${id},
+        ${name},
+        ${body.language || 'en'},
+        ${body.default_geography || 'National'},
+        ${body.direct_rss_urls || []},
+        ${body.discovery_rss_urls || []},
+        'pending_check',
+        ${body.legal_status || 'pending_review'},
+        ${body.legal_notes || ''},
+        ${Boolean(body.is_active)}
+      )
+      RETURNING *
+    `;
+    await sql`INSERT INTO audit_logs (actor_email, action, target_table, target_id, after_state, outcome) VALUES (${currentUser!.email}, 'SOURCE_CREATED', 'sources', ${id}, ${JSON.stringify(body)}::jsonb, 'success')`;
+    return json({ source: rows[0] }, 201);
+  }
+
+  const sourcePatchMatch = route.match(/^admin\/sources\/([^/]+)$/);
+  if (sourcePatchMatch && method === 'PATCH') {
+    if (!hasRole(currentUser, ['news_sources_admin'])) return json({ error: 'Forbidden' }, 403);
+    const id = decodeURIComponent(sourcePatchMatch[1]);
+    const body = (await request.json()) as {
+      is_active?: boolean;
+      legal_status?: string;
+      legal_notes?: string;
+      direct_rss_urls?: string[];
+    };
+    const rows = await sql`
+      UPDATE sources
+      SET is_active = COALESCE(${typeof body.is_active === 'boolean' ? body.is_active : null}, is_active),
+          legal_status = COALESCE(${body.legal_status || null}, legal_status),
+          legal_notes = COALESCE(${body.legal_notes ?? null}, legal_notes),
+          direct_rss_urls = COALESCE(${body.direct_rss_urls ?? null}, direct_rss_urls)
+      WHERE id = ${id}
+      RETURNING *
+    `;
+    if (!rows.length) return json({ error: 'Source not found' }, 404);
+    await sql`INSERT INTO audit_logs (actor_email, action, target_table, target_id, after_state, outcome) VALUES (${currentUser!.email}, 'SOURCE_UPDATED', 'sources', ${id}, ${JSON.stringify(body)}::jsonb, 'success')`;
+    return json({ source: rows[0] });
+  }
+
+  if (route === 'admin/stories/moderation' && method === 'GET') {
+    if (!hasRole(currentUser, ['news_sources_admin', 'monitoring_admin', 'reports_admin'])) {
+      return json({ error: 'Forbidden' }, 403);
+    }
+    const rows = await sql`
+      SELECT s.id, s.headline_en, s.headline_bn, s.primary_genre, s.secondary_genres,
+             s.geography, s.state_name, s.edition_slot, s.is_breaking,
+             s.summary_en, s.summary_bn, s.status, s.withheld_reason,
+             s.published_at, s.updated_at, s.expires_at,
+             COALESCE(
+               json_agg(
+                 json_build_object('id', r.id, 'source_name', r.source_name, 'article_url', r.article_url, 'hindi_original_headline', r.hindi_original_headline)
+               ) FILTER (WHERE r.id IS NOT NULL),
+               '[]'::json
+             ) AS references
+      FROM stories s
+      LEFT JOIN story_references r ON r.story_id = s.id
+      WHERE s.expires_at > NOW()
+      GROUP BY s.id
+      ORDER BY (CASE WHEN s.status <> 'published' THEN 0 ELSE 1 END), s.published_at DESC
+      LIMIT 40
+    `;
+    return json({ stories: rows });
+  }
+
+  const modPatchMatch = route.match(/^admin\/stories\/([a-zA-Z0-9-]+)\/moderation$/);
+  if (modPatchMatch && method === 'PATCH') {
+    if (!hasRole(currentUser, ['news_sources_admin', 'monitoring_admin', 'reports_admin'])) {
+      return json({ error: 'Forbidden' }, 403);
+    }
+    const id = modPatchMatch[1];
+    const body = (await request.json()) as { status?: string; withheld_reason?: string | null };
+    const rows = await sql`
+      UPDATE stories
+      SET status = COALESCE(${body.status || null}, status),
+          withheld_reason = ${body.withheld_reason ?? null},
+          updated_at = NOW()
+      WHERE id = ${id}::uuid
+      RETURNING *
+    `;
+    if (!rows.length) return json({ error: 'Story not found' }, 404);
+    await sql`INSERT INTO audit_logs (actor_email, action, target_table, target_id, after_state, outcome) VALUES (${currentUser!.email}, 'STORY_MODERATED', 'stories', ${id}, ${JSON.stringify(body)}::jsonb, 'success')`;
+    return json({ story: rows[0] });
+  }
+
+  if (route === 'admin/ingest-live' && method === 'POST') {
+    if (!hasRole(currentUser, ['news_sources_admin', 'monitoring_admin'])) {
+      return json({ error: 'Forbidden' }, 403);
+    }
+    if (env.GITHUB_DISPATCH_TOKEN) {
+      const repo = (env.GITHUB_REPO || 'clbrsnc-python/cruxly').trim();
+      const ghRes = await fetch(
+        `https://api.github.com/repos/${repo}/actions/workflows/daily_editions.yml/dispatches`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN.trim()}`,
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'Cruxly-Cloudflare-Admin/1.0',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ ref: 'main', inputs: { edition_slot: 'live' } }),
+        },
+      );
+      if (ghRes.ok) {
+        await sql`INSERT INTO audit_logs (actor_email, action, target_table, target_id, after_state, outcome) VALUES (${currentUser!.email}, 'LIVE_RSS_DISPATCHED', 'stories', 'github_actions', '{"workflow":"daily_editions.yml"}'::jsonb, 'success')`;
+        return json({
+          ingested: 0,
+          flagged: 0,
+          errors: [],
+          message: 'GitHub Actions bilingual ingestion started! Fresh stories will appear in Cruxly within 2–3 minutes.',
+        });
+      }
+      const errTxt = await ghRes.text();
+      return json({ error: `GitHub Actions dispatch failed (${ghRes.status}): ${errTxt.slice(0, 160)}` }, 502);
+    }
+    return json({
+      ingested: 0,
+      flagged: 0,
+      errors: [],
+      message:
+        'Scheduled RSS editions run automatically via GitHub Actions at 06:00 AM & 06:00 PM IST. To trigger an instant sync right now, click Run workflow in GitHub Actions (or add GITHUB_DISPATCH_TOKEN in Cloudflare Pages Secrets to trigger it directly from this button).',
+    });
+  }
+
   if (route === 'admin/genres' && method === 'GET') {
     if (!hasRole(currentUser, ['categories_admin'])) return json({ error: 'Forbidden' }, 403);
     const genres = await sql`SELECT id, name_en, name_bn, is_active FROM genres ORDER BY id ASC`;
     return json({ genres });
   }
 
+  if (route === 'admin/genres' && method === 'POST') {
+    if (!hasRole(currentUser, ['categories_admin'])) return json({ error: 'Forbidden' }, 403);
+    const body = (await request.json()) as { name_en?: string; name_bn?: string };
+    const nameEn = (body.name_en || '').trim();
+    const nameBn = (body.name_bn || '').trim();
+    if (!nameEn || !nameBn) return json({ error: 'Both English and Bengali genre names are required.' }, 400);
+    const rows = await sql`INSERT INTO genres (name_en, name_bn, is_active) VALUES (${nameEn}, ${nameBn}, TRUE) RETURNING *`;
+    await sql`INSERT INTO audit_logs (actor_email, action, target_table, target_id, after_state, outcome) VALUES (${currentUser!.email}, 'GENRE_CREATED', 'genres', ${String((rows[0] as { id: number }).id)}, ${JSON.stringify(body)}::jsonb, 'success')`;
+    return json({ genre: rows[0] }, 201);
+  }
+
+  const genreIdMatch = route.match(/^admin\/genres\/(\d+)$/);
+  if (genreIdMatch && method === 'PATCH') {
+    if (!hasRole(currentUser, ['categories_admin'])) return json({ error: 'Forbidden' }, 403);
+    const id = Number(genreIdMatch[1]);
+    const body = (await request.json()) as { name_en?: string; name_bn?: string; is_active?: boolean };
+    const rows = await sql`
+      UPDATE genres
+      SET name_en = COALESCE(${body.name_en || null}, name_en),
+          name_bn = COALESCE(${body.name_bn || null}, name_bn),
+          is_active = COALESCE(${typeof body.is_active === 'boolean' ? body.is_active : null}, is_active)
+      WHERE id = ${id}
+      RETURNING *
+    `;
+    if (!rows.length) return json({ error: 'Genre not found' }, 404);
+    await sql`INSERT INTO audit_logs (actor_email, action, target_table, target_id, after_state, outcome) VALUES (${currentUser!.email}, 'GENRE_UPDATED', 'genres', ${String(id)}, ${JSON.stringify(body)}::jsonb, 'success')`;
+    return json({ genre: rows[0] });
+  }
+
+  if (genreIdMatch && method === 'DELETE') {
+    if (!hasRole(currentUser, ['categories_admin'])) return json({ error: 'Forbidden' }, 403);
+    const id = Number(genreIdMatch[1]);
+    const body = (await request.json().catch(() => ({}))) as { reassign_to?: string };
+    const existing = await sql`SELECT name_en FROM genres WHERE id = ${id} LIMIT 1`;
+    if (!existing.length) return json({ error: 'Genre not found' }, 404);
+    const oldName = (existing[0] as { name_en: string }).name_en;
+    const targetName = (body.reassign_to || 'Society & Civic Issues').trim();
+    await sql`UPDATE stories SET primary_genre = ${targetName} WHERE primary_genre = ${oldName}`;
+    await sql`DELETE FROM genres WHERE id = ${id}`;
+    await sql`INSERT INTO audit_logs (actor_email, action, target_table, target_id, after_state, outcome) VALUES (${currentUser!.email}, 'GENRE_DELETED', 'genres', ${String(id)}, ${JSON.stringify({ oldName, reassign_to: targetName })}::jsonb, 'success')`;
+    return json({ ok: true });
+  }
+
   if (route === 'admin/issues' && method === 'GET') {
     if (!hasRole(currentUser, ['reports_admin'])) return json({ error: 'Forbidden' }, 403);
     const issues = await sql`SELECT * FROM issue_reports ORDER BY created_at DESC`;
     return json({ issues });
+  }
+
+  const issuePatchMatch = route.match(/^admin\/issues\/([a-zA-Z0-9-]+)$/);
+  if (issuePatchMatch && method === 'PATCH') {
+    if (!hasRole(currentUser, ['reports_admin'])) return json({ error: 'Forbidden' }, 403);
+    const id = issuePatchMatch[1];
+    const body = (await request.json()) as { status?: string; admin_remarks?: string };
+    const rows = await sql`
+      UPDATE issue_reports
+      SET status = COALESCE(${body.status || null}, status),
+          admin_remarks = COALESCE(${body.admin_remarks ?? null}, admin_remarks),
+          resolved_by = CASE WHEN ${body.status === 'Resolved'} THEN ${currentUser!.email} ELSE resolved_by END,
+          resolved_at = CASE WHEN ${body.status === 'Resolved'} THEN NOW() ELSE resolved_at END
+      WHERE id = ${id}::uuid
+      RETURNING *
+    `;
+    if (!rows.length) return json({ error: 'Issue not found' }, 404);
+    await sql`INSERT INTO audit_logs (actor_email, action, target_table, target_id, after_state, outcome) VALUES (${currentUser!.email}, 'ISSUE_UPDATED', 'issue_reports', ${id}, ${JSON.stringify(body)}::jsonb, 'success')`;
+    return json({ issue: rows[0] });
   }
 
   if (route === 'admin/audit-logs' && method === 'GET') {

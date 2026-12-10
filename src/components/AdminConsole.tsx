@@ -91,9 +91,10 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onNewsI
     try {
       const res = await api.adminIngestLive(6);
       setNotice(
-        `Live official RSS + Gemini sync completed: ${res.ingested} published, ${res.flagged} flagged for 5-source review.${
-          res.errors.length ? ` (${res.errors.length} feed warnings)` : ''
-        }`,
+        res.message ||
+          `Live official RSS + Groq/Gemini sync completed: ${res.ingested} published, ${res.flagged} flagged for 5-source review.${
+            res.errors.length ? ` (${res.errors.length} feed warnings)` : ''
+          }`,
       );
       onNewsIngested();
       await loadTabData(tab);

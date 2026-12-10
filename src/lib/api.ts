@@ -180,7 +180,7 @@ export const api = {
     }),
 
   adminIngestLive: (maxStories = 6) =>
-    requestJson<{ ingested: number; flagged: number; errors: string[] }>('/api/admin/ingest-live', {
+    requestJson<{ ingested: number; flagged: number; errors: string[]; message?: string }>('/api/admin/ingest-live', {
       method: 'POST',
       body: JSON.stringify({ maxStories }),
     }),
