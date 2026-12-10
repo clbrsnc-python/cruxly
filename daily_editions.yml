@@ -1,0 +1,42 @@
+name: Cruxly Daily Bilingual Editions (06:00 AM & 06:00 PM IST)
+
+on:
+  schedule:
+    - cron: '30 0 * * *'   # 06:00 AM IST (Morning Edition)
+    - cron: '30 12 * * *'  # 06:00 PM IST (Evening Edition)
+  workflow_dispatch:
+    inputs:
+      edition_slot:
+        description: 'Edition slot override (morning, evening, live)'
+        required: false
+        default: 'live'
+
+jobs:
+  ingest_and_synthesize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python worker dependencies
+        run: pip install -r python_worker/requirements.txt
+
+      - name: Run Cruxly Bilingual Ingestion & 90-Day Pruning
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NEWSDATA_API_KEY: ${{ secrets.NEWSDATA_API_KEY }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          SUPER_ADMIN_EMAIL: ${{ secrets.SUPER_ADMIN_EMAIL }}
+          CRUXLY_EDITION_SLOT: ${{ github.event.inputs.edition_slot || '' }}
+        run: python python_worker/scripts/scheduled_ingest.py

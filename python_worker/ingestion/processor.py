@@ -311,24 +311,33 @@ def fetch_rss_articles(conn, sources: list[dict[str, Any]]) -> list[RawArticle]:
 
         # If direct RSS failed (e.g. 403/404/410/500) and NEWSDATA_API_KEY is configured, fall back cleanly to NewsData.io API
         final_error = last_rss_err if (rss_failed and rss_added == 0) else None
+        fetch_status = "200_ok" if not rss_failed else None
         if rss_failed and rss_added == 0 and newsdata_key:
             nd_articles, nd_err = fetch_newsdata_for_source(src, newsdata_key, seen_urls)
             if nd_articles:
                 articles.extend(nd_articles)
                 final_error = None
+                fetch_status = "newsdata_api_ok"
                 print(f"[NEWSDATA OK] {src['name']}: fetched {len(nd_articles)} items via NewsData.io")
             elif nd_err:
                 final_error = nd_err[:300]
                 print(f"[NEWSDATA WARN] {src['name']}: {final_error}")
             else:
                 final_error = None
+                fetch_status = "newsdata_api_ok"
                 print(f"[NEWSDATA OK] {src['name']}: 0 new items in last 36h")
 
         with conn.cursor() as cur:
-            cur.execute(
-                "UPDATE sources SET last_checked_at = NOW(), last_error = %s WHERE name = %s",
-                (final_error, src["name"]),
-            )
+            if fetch_status:
+                cur.execute(
+                    "UPDATE sources SET direct_rss_status = %s, last_checked_at = NOW(), last_error = %s WHERE name = %s",
+                    (fetch_status, final_error, src["name"]),
+                )
+            else:
+                cur.execute(
+                    "UPDATE sources SET last_checked_at = NOW(), last_error = %s WHERE name = %s",
+                    (final_error, src["name"]),
+                )
         conn.commit()
     return articles
 
@@ -397,7 +406,7 @@ def build_synthesis_prompt(cluster: list[RawArticle], genres: list[str]) -> str:
         "RULES:\n"
         "1. NEVER write newspaper-by-newspaper summaries. NEVER invent or hallucinate countries, states, assemblies, or people not explicitly named in the clippings.\n"
         "2. GEOGRAPHY ACCURACY (CRITICAL): Determine geography ('State'|'National'|'International') and state_name STRICTLY from the actual place/country mentioned in the headline, excerpt, and URL (e.g., '/world/' or Israel/US/Europe -> 'International' with state_name=null). NEVER assume a Bengali newspaper article is about West Bengal unless West Bengal or a West Bengal city/institution is explicitly mentioned in the clipping.\n"
-        "3. English headline MUST be original (non-verbatim, <14 words) and strictly faithful to the named entities in the clipping.\n"
+        "3. ENGLISH SCRIPT PURITY (CRITICAL): headline_en and EVERY field in summary_en MUST be 100% pure, idiomatic English (Latin script ONLY — ZERO Bengali or Devanagari characters, ZERO half-transliterated or untranslated Bengali/Hindi words like 'Beoyারish' or 'Beoyarish'; always translate cleanly into natural English such as 'unclaimed'). English headline MUST be original (non-verbatim, <14 words) and strictly faithful to the named entities in the clipping.\n"
         "4. Omit conflicting numeric/casualty figures rather than guessing.\n"
         f"5. primary_genre MUST be strictly one of: {', '.join(genres)}.\n"
         "6. BENGALI STANDARD (TOP PRIORITY): West Bengal Kolkata broadsheet prose (মান্য চলিত রীতি) "
@@ -413,6 +422,40 @@ def build_synthesis_prompt(cluster: list[RawArticle], genres: list[str]) -> str:
         "summary_bn {brief, standard, detailed, what_happened, important_details, different_perspectives, what_happens_next}.\n\n"
         f"SOURCE CLIPPINGS:\n{joined}"
     )
+
+
+def _has_indic_script(text: str) -> bool:
+    return bool(re.search(r"[\u0900-\u097F\u0980-\u09FF]", text or ""))
+
+
+def repair_english_script_leak(
+    headline_en: str,
+    summary_en: dict[str, Any],
+    groq_client: Groq | None,
+    gemini_client: genai.Client | None,
+) -> tuple[str, dict[str, Any]]:
+    combined = " ".join([headline_en, *[str(v) for v in summary_en.values() if isinstance(v, str)]])
+    if not _has_indic_script(combined):
+        return headline_en, summary_en
+
+    prompt = (
+        "Rewrite ONLY the English headline and English summary fields below into 100% pure, idiomatic English "
+        "(Latin script ONLY). Translate any leaked Bengali/Hindi words or mixed-script tokens (such as 'Beoyারish' -> 'Unclaimed') "
+        "into accurate natural English without changing any facts.\n"
+        "Return ONLY valid JSON with keys: headline_en, summary_en.\n\n"
+        f"INPUT JSON:\n{json.dumps({'headline_en': headline_en, 'summary_en': summary_en}, ensure_ascii=False)}"
+    )
+    try:
+        repaired = call_llm_json(prompt, groq_client, gemini_client, prefer_gemini=True)
+        new_h = str(repaired.get("headline_en") or headline_en).strip()
+        new_s_raw = repaired.get("summary_en") if isinstance(repaired.get("summary_en"), dict) else {}
+        merged_s = dict(summary_en)
+        for k, v in new_s_raw.items():
+            if isinstance(v, str) and v.strip():
+                merged_s[k] = v.strip()
+        return new_h, merged_s
+    except Exception:  # noqa: BLE001
+        return headline_en, summary_en
 
 
 def call_llm_json(
@@ -682,9 +725,17 @@ def run_ingestion_cycle(max_clusters: int = 20) -> dict[str, int]:
                 synth = call_llm_json(prompt, groq_client, gemini_client, prefer_gemini=has_bn_source)
                 if synth.get("primary_genre") not in genres:
                     synth["primary_genre"] = genres[0]
-                bn_h, bn_s = proof_bengali_layer2(
+                clean_en_h, clean_en_s = repair_english_script_leak(
                     str(synth.get("headline_en", "")),
                     dict(synth.get("summary_en") or {}),
+                    groq_client,
+                    gemini_client,
+                )
+                synth["headline_en"] = clean_en_h
+                synth["summary_en"] = clean_en_s
+                bn_h, bn_s = proof_bengali_layer2(
+                    clean_en_h,
+                    clean_en_s,
                     str(synth.get("headline_bn", "")),
                     dict(synth.get("summary_bn") or {}),
                     groq_client,

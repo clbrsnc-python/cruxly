@@ -68,6 +68,8 @@ export interface SourceRecord {
   is_active: boolean;
   last_checked_at?: string | null;
   last_error?: string | null;
+  stories_7d?: number;
+  total_stories?: number;
 }
 
 export interface StoryReference {

@@ -470,7 +470,21 @@ export async function onRequest(context: PagesContext): Promise<Response> {
 
   if (route === 'admin/sources' && method === 'GET') {
     if (!hasRole(currentUser, ['news_sources_admin', 'monitoring_admin'])) return json({ error: 'Forbidden' }, 403);
-    const sources = await sql`SELECT * FROM sources ORDER BY is_active DESC, name ASC`;
+    const sources = await sql`
+      SELECT s.*,
+             COALESCE(c.stories_7d, 0)::int AS stories_7d,
+             COALESCE(c.total_stories, 0)::int AS total_stories
+      FROM sources s
+      LEFT JOIN (
+        SELECT LOWER(sr.source_name) AS src_key,
+               COUNT(DISTINCT CASE WHEN st.published_at >= NOW() - INTERVAL '7 days' THEN sr.story_id END) AS stories_7d,
+               COUNT(DISTINCT sr.story_id) AS total_stories
+        FROM story_references sr
+        JOIN stories st ON st.id = sr.story_id AND st.status = 'published'
+        GROUP BY LOWER(sr.source_name)
+      ) c ON c.src_key = LOWER(s.name)
+      ORDER BY s.is_active DESC, s.name ASC
+    `;
     return json({ sources });
   }
 

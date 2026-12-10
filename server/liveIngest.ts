@@ -228,6 +228,7 @@ async function synthesizeClusterWithFailover(
 Follow EVERY editorial guardrail strictly:
 1. Synthesise ONE unified factual news report from the provided clippings. NEVER write newspaper-by-newspaper summaries ("The Hindu reported..., TOI said..."). NEVER invent or hallucinate states, assemblies, countries, or people not explicitly present in the clippings.
 2. GEOGRAPHY ACCURACY (CRITICAL): Determine geography ("State"|"National"|"International") and state_name STRICTLY from the countries/cities/institutions actually named in the headline, excerpt, and URL (e.g., '/world/' or Israel/US/Europe -> "International" with state_name=null). NEVER assume a Bengali newspaper article is about West Bengal unless West Bengal or a West Bengal location/institution is explicitly named.
+3. ENGLISH SCRIPT PURITY (CRITICAL): headline_en and EVERY field in summary_en MUST be 100% pure, idiomatic English (Latin script ONLY — ZERO Bengali or Devanagari characters and ZERO half-transliterated words like "Beoyারish" or "Beoyarish"; always translate into natural English such as "unclaimed").
 3. Write an ORIGINAL, non-verbatim English headline (must NOT copy source headline phrasing) strictly faithful to the named entities in the clipping.
 4. If two sources report conflicting numbers/casualties/figures, OMIT the conflicting figure rather than guessing.
 5. Choose primary_genre strictly from: ${allowedGenres.join(', ')}.

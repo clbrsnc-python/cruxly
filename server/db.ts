@@ -897,13 +897,47 @@ export async function listSources(): Promise<SourceRecord[]> {
     await ensureNeonBootstrapped();
     const sql = getSql();
     const rows = await sql`
-      SELECT id, name, language, default_geography, direct_rss_urls, discovery_rss_urls,
-             direct_rss_status, legal_status, clearance_notes, reviewed_at, is_active, last_checked_at, last_error
-      FROM sources ORDER BY is_active DESC, name ASC
+      SELECT s.id, s.name, s.language, s.default_geography, s.direct_rss_urls, s.discovery_rss_urls,
+             s.direct_rss_status, s.legal_status, s.clearance_notes, s.reviewed_at, s.is_active,
+             s.last_checked_at, s.last_error,
+             COALESCE(c.stories_7d, 0)::int AS stories_7d,
+             COALESCE(c.total_stories, 0)::int AS total_stories
+      FROM sources s
+      LEFT JOIN (
+        SELECT LOWER(sr.source_name) AS src_key,
+               COUNT(DISTINCT CASE WHEN st.published_at >= NOW() - INTERVAL '7 days' THEN sr.story_id END) AS stories_7d,
+               COUNT(DISTINCT sr.story_id) AS total_stories
+        FROM story_references sr
+        JOIN stories st ON st.id = sr.story_id AND st.status = 'published'
+        GROUP BY LOWER(sr.source_name)
+      ) c ON c.src_key = LOWER(s.name)
+      ORDER BY s.is_active DESC, s.name ASC
     `;
     return rows as unknown as SourceRecord[];
   }
-  return [...readLocalStore().sources].sort((a, b) => Number(b.is_active) - Number(a.is_active) || a.name.localeCompare(b.name));
+  const store = readLocalStore();
+  const cutoffMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const counts7d = new Map<string, number>();
+  const countsTotal = new Map<string, number>();
+  for (const st of store.stories) {
+    if (st.status !== 'published') continue;
+    const isRecent = new Date(st.published_at).getTime() >= cutoffMs;
+    const seenForStory = new Set<string>();
+    for (const ref of st.references || []) {
+      const key = ref.source_name.toLowerCase();
+      if (seenForStory.has(key)) continue;
+      seenForStory.add(key);
+      countsTotal.set(key, (countsTotal.get(key) || 0) + 1);
+      if (isRecent) counts7d.set(key, (counts7d.get(key) || 0) + 1);
+    }
+  }
+  return [...store.sources]
+    .map((s) => ({
+      ...s,
+      stories_7d: counts7d.get(s.name.toLowerCase()) || 0,
+      total_stories: countsTotal.get(s.name.toLowerCase()) || 0,
+    }))
+    .sort((a, b) => Number(b.is_active) - Number(a.is_active) || a.name.localeCompare(b.name));
 }
 
 export async function updateSource(

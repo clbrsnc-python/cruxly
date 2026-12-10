@@ -427,51 +427,90 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onNewsI
       {tab === 'sources' && (
         <div className="mt-4 space-y-6">
           <div className="overflow-x-auto">
-            <h3 className="font-editorial text-lg font-bold text-[#3C0612]">15 DPR Newspapers &amp; Legal Clearance</h3>
+            <h3 className="font-editorial text-lg font-bold text-[#3C0612]">
+              Publisher Roster, Live Coverage &amp; Legal Clearance ({sources.length})
+            </h3>
             <table className="mt-2 w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b-2 border-[#3C0612] bg-[#EFE9DA] uppercase">
                   <th className="px-2.5 py-2">Newspaper</th>
-                  <th className="px-2.5 py-2">RSS Probe</th>
+                  <th className="px-2.5 py-2">Feed Channel</th>
+                  <th className="px-2.5 py-2">Coverage (7d)</th>
+                  <th className="px-2.5 py-2">Last Sync</th>
                   <th className="px-2.5 py-2">Legal Status</th>
                   <th className="px-2.5 py-2">Active</th>
                   <th className="px-2.5 py-2">Clearance Notes</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5DEC9]">
-                {sources.map((src) => (
-                  <tr key={src.id}>
-                    <td className="px-2.5 py-2 font-bold">
-                      {src.name} ({src.language.toUpperCase()})
-                    </td>
-                    <td className="px-2.5 py-2 text-[#5C4B3B]">{src.direct_rss_status}</td>
-                    <td className="px-2.5 py-2">
-                      <select
-                        value={src.legal_status}
-                        onChange={(e) =>
-                          handleUpdateSource(src, e.target.value as LegalStatus, e.target.value === 'approved' ? src.is_active : false)
-                        }
-                        className="border border-[#C8BFA8] bg-white px-2 py-1"
-                      >
-                        <option value="approved">approved</option>
-                        <option value="restricted">restricted</option>
-                        <option value="inaccessible">inaccessible</option>
-                        <option value="pending_review">pending_review</option>
-                        <option value="rejected">rejected</option>
-                      </select>
-                    </td>
-                    <td className="px-2.5 py-2">
-                      <input
-                        type="checkbox"
-                        checked={src.is_active}
-                        disabled={src.legal_status !== 'approved'}
-                        onChange={(e) => handleUpdateSource(src, src.legal_status, e.target.checked)}
-                        className="accent-[#3C0612]"
-                      />
-                    </td>
-                    <td className="px-2.5 py-2 text-[#4A3A2A]">{src.clearance_notes}</td>
-                  </tr>
-                ))}
+                {sources.map((src) => {
+                  const stories7d = Number(src.stories_7d ?? 0);
+                  const totalStories = Number(src.total_stories ?? 0);
+                  const checkedLabel = src.last_checked_at
+                    ? new Date(src.last_checked_at).toLocaleString('en-IN', {
+                        day: '2-digit',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })
+                    : 'Not synced yet';
+                  return (
+                    <tr key={src.id}>
+                      <td className="px-2.5 py-2 font-bold">
+                        {src.name} ({src.language.toUpperCase()})
+                      </td>
+                      <td className="px-2.5 py-2 text-[#5C4B3B]">{src.direct_rss_status}</td>
+                      <td className="px-2.5 py-2 whitespace-nowrap">
+                        <span
+                          className={`inline-block px-2 py-0.5 font-bold ${
+                            stories7d > 0
+                              ? 'bg-[#E5F2E8] text-[#17592B]'
+                              : 'bg-[#EFE9DA] text-[#5C4B3B]'
+                          }`}
+                          title={`${totalStories} total published stories in archive`}
+                        >
+                          {stories7d} {stories7d === 1 ? 'story' : 'stories'}
+                        </span>
+                      </td>
+                      <td className="px-2.5 py-2">
+                        {src.last_error ? (
+                          <div className="max-w-[200px] truncate font-semibold text-[#7A1C24]" title={src.last_error}>
+                            Error: {src.last_error}
+                          </div>
+                        ) : src.last_checked_at ? (
+                          <span className="font-semibold text-[#17592B]">{checkedLabel}</span>
+                        ) : (
+                          <span className="text-[#5C4B3B]">{checkedLabel}</span>
+                        )}
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <select
+                          value={src.legal_status}
+                          onChange={(e) =>
+                            handleUpdateSource(src, e.target.value as LegalStatus, e.target.value === 'approved' ? src.is_active : false)
+                          }
+                          className="border border-[#C8BFA8] bg-white px-2 py-1"
+                        >
+                          <option value="approved">approved</option>
+                          <option value="restricted">restricted</option>
+                          <option value="inaccessible">inaccessible</option>
+                          <option value="pending_review">pending_review</option>
+                          <option value="rejected">rejected</option>
+                        </select>
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <input
+                          type="checkbox"
+                          checked={src.is_active}
+                          disabled={src.legal_status !== 'approved'}
+                          onChange={(e) => handleUpdateSource(src, src.legal_status, e.target.checked)}
+                          className="accent-[#3C0612]"
+                        />
+                      </td>
+                      <td className="px-2.5 py-2 text-[#4A3A2A]">{src.clearance_notes}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
