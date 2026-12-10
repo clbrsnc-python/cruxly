@@ -304,13 +304,30 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     if (!currentUser) return json({ error: 'Unauthorized' }, 401);
     const id = relatedMatch[1];
     const rows = await sql`
-      SELECT id, headline_en, CASE WHEN ${isApproved} THEN headline_bn ELSE NULL END AS headline_bn,
-             primary_genre, geography, edition_slot, published_at, expires_at, status,
-             summary_en, CASE WHEN ${isApproved} THEN summary_bn ELSE NULL END AS summary_bn,
-             '[]'::json AS references
-      FROM stories
-      WHERE id <> ${id}::uuid AND status = 'published' AND expires_at > NOW()
-      ORDER BY published_at DESC LIMIT 4
+      WITH target AS (
+        SELECT primary_genre, geography FROM stories WHERE id = ${id}::uuid LIMIT 1
+      )
+      SELECT s.id, s.headline_en,
+             CASE WHEN ${isApproved} THEN s.headline_bn ELSE NULL END AS headline_bn,
+             s.primary_genre, s.secondary_genres, s.geography, s.state_name, s.edition_slot,
+             s.is_breaking, s.published_at, s.updated_at, s.expires_at, s.status,
+             CASE WHEN ${isApproved} THEN s.summary_en ELSE jsonb_build_object('brief', s.summary_en->>'brief', 'standard', s.summary_en->>'standard', 'what_happened', s.summary_en->>'what_happened', 'important_details', s.summary_en->>'important_details') END AS summary_en,
+             CASE WHEN ${isApproved} THEN s.summary_bn ELSE NULL END AS summary_bn,
+             COALESCE(
+               json_agg(
+                 json_build_object('id', r.id, 'source_name', r.source_name, 'article_url', r.article_url, 'hindi_original_headline', r.hindi_original_headline)
+               ) FILTER (WHERE r.id IS NOT NULL),
+               '[]'::json
+             ) AS references
+      FROM stories s
+      LEFT JOIN story_references r ON r.story_id = s.id
+      LEFT JOIN target t ON TRUE
+      WHERE s.id <> ${id}::uuid AND s.status = 'published' AND s.expires_at > NOW()
+      GROUP BY s.id, t.primary_genre, t.geography
+      ORDER BY (CASE WHEN s.primary_genre = t.primary_genre THEN 0 ELSE 1 END),
+               (CASE WHEN s.geography = t.geography THEN 0 ELSE 1 END),
+               s.published_at DESC
+      LIMIT 4
     `;
     return json({ stories: rows });
   }

@@ -264,8 +264,11 @@ def build_synthesis_prompt(cluster: list[RawArticle], genres: list[str]) -> str:
         f"4. primary_genre MUST be strictly one of: {', '.join(genres)}.\n"
         "5. BENGALI STANDARD (TOP PRIORITY): West Bengal Kolkata broadsheet prose (মান্য চলিত রীতি) "
         "following Paschimbanga Bangla Akademi spelling (গ্রেফতার, ইজরায়েল, মায়ানমার, ভুয়ো, সরকারি, "
-        "জরুরি, জানুয়ারি, ফেব্রুয়ারি, চাকরি, তৈরি, দাবি, শ্রেণি, বাড়ি, গাড়ি, পাখি, হাতি, খুশি). "
-        "NEVER use Sadhu-bhasha verbs or Hindi calques like 'বছরীয়' (use 'বছর বয়সী').\n\n"
+        "জরুরি, জানুয়ারি, ফেব্রুয়ারি, চাকরি, তৈরি, দাবি, শ্রেণি, বাড়ি, গাড়ি, পাখি, হাতি, খুশি) and "
+        "Kolkata proper-noun transliterations (Noida->নয়ডা never নোইডা, Yuva Sathi->যুবসাথী, "
+        "Mumbai->মুম্বই, Lucknow->লখনউ, Bengaluru->বেঙ্গালুরু). "
+        "NEVER use Sadhu-bhasha verbs or Hindi calques like 'বছরীয়' (use 'বছর বয়সী'). "
+        "Always fill ALL summary_bn fields (brief, standard, detailed, what_happened, important_details).\n\n"
         "Return ONLY valid JSON with keys: headline_en, headline_bn, primary_genre, secondary_genres, "
         "geography (State|National|International), state_name, is_breaking, is_sensitive, "
         "summary_en {brief, standard, detailed, what_happened, important_details, different_perspectives, what_happens_next}, "
@@ -325,14 +328,25 @@ def proof_bengali_layer2(
         "Act as Chief Bengali Sub-Editor in Kolkata. Proofread the JSON below strictly against "
         "Paschimbanga Bangla Akademi spelling and মান্য চলিত রীতি. Fix Bangladeshi orthography "
         "(গ্রেপ্তার->গ্রেফতার, ইসরায়েল->ইজরায়েল, মিয়ানমার->মায়ানমার, ভুয়া->ভুয়ো), archaic long-ঈ "
-        "(সরকারী->সরকারি, জরুরী->জরুরি, শ্রেণী->শ্রেণি, দাবী->দাবি, তৈরী->তৈরি), Sadhu-bhasha verbs, "
-        "and Hindi calques (বছরীয়->বছর বয়সী). Preserve exact JSON keys.\n\n"
+        "(সরকারী->সরকারি, জরুরী->জরুরি, শ্রেণী->শ্রেণি, দাবী->দাবি, তৈরী->তৈরি), Kolkata proper nouns "
+        "(নোইডা->নয়ডা, মুম্বাই->মুম্বই, লখনৌ->লখনউ), Sadhu-bhasha verbs, "
+        "and Hindi calques (বছরীয়->বছর বয়সী). Preserve ALL JSON keys and non-empty values.\n\n"
         + json.dumps({"headline_bn": headline_bn, "summary_bn": summary_bn}, ensure_ascii=False)
     )
     try:
         proofed = call_llm_json(prompt, groq_client, gemini_client)
-        if has_bengali_script(str(proofed.get("headline_bn", ""))):
-            return str(proofed["headline_bn"]), dict(proofed.get("summary_bn") or summary_bn)
+        proofed_h = str(proofed.get("headline_bn", "")).strip()
+        proofed_s = proofed.get("summary_bn")
+        if has_bengali_script(proofed_h) and isinstance(proofed_s, dict):
+            merged = dict(summary_bn)
+            for k, v in proofed_s.items():
+                if isinstance(v, str) and v.strip():
+                    merged[k] = v.strip()
+            body_text = " ".join(
+                str(merged.get(k, "")) for k in ("standard", "brief", "detailed", "what_happened")
+            )
+            if has_bengali_script(body_text):
+                return proofed_h, merged
     except Exception as exc:  # noqa: BLE001
         print(f"[BN PROOF FALLBACK] Proceeding with Layer 3 deterministic map: {exc}")
     return headline_bn, summary_bn
@@ -360,7 +374,15 @@ def persist_story(conn, payload: dict[str, Any], cluster: list[RawArticle], edit
     summary_en = dict(payload.get("summary_en") or {})
     summary_en["sources"] = sorted({a.source_name for a in cluster})
     summary_bn_raw = dict(payload.get("summary_bn") or {})
-    summary_bn = {k: apply_bangla_akademi_orthography(str(v)) for k, v in summary_bn_raw.items()}
+    summary_bn = {
+        k: apply_bangla_akademi_orthography(str(v))
+        for k, v in summary_bn_raw.items()
+        if v is not None and str(v).strip()
+    }
+    bn_body_check = " ".join(
+        summary_bn.get(k, "") for k in ("standard", "brief", "detailed", "what_happened", "important_details")
+    )
+    bn_complete = has_bengali_script(headline_bn) and has_bengali_script(bn_body_check)
 
     distinct_publishers = len({a.source_name for a in cluster})
     status, withheld_reason = evaluate_sensitive_gate(
@@ -393,7 +415,7 @@ def persist_story(conn, payload: dict[str, Any], cluster: list[RawArticle], edit
             (
                 cluster_hash,
                 headline_en,
-                headline_bn if has_bengali_script(headline_bn) else None,
+                headline_bn if bn_complete else None,
                 payload.get("primary_genre", "Society & Civic Issues"),
                 payload.get("secondary_genres") or [],
                 payload.get("geography", "National"),
@@ -401,7 +423,7 @@ def persist_story(conn, payload: dict[str, Any], cluster: list[RawArticle], edit
                 edition_slot,
                 bool(payload.get("is_breaking", False)),
                 json.dumps(summary_en, ensure_ascii=False),
-                json.dumps(summary_bn, ensure_ascii=False) if has_bengali_script(headline_bn) else None,
+                json.dumps(summary_bn, ensure_ascii=False) if bn_complete else None,
                 status,
                 withheld_reason,
                 published_at,
@@ -455,9 +477,14 @@ def run_ingestion_cycle(max_clusters: int = 20) -> dict[str, int]:
         stats["fetched"] = len(articles)
 
         clusters = cluster_articles(articles, gemini_client)
+        # Ensure active Bengali dailies (e.g. Sangbad Pratidin, Uttarbanga Sambad) are represented in every edition
+        bn_clusters = [c for c in clusters if any(a.language == "bn" for a in c)]
+        other_clusters = [c for c in clusters if not any(a.language == "bn" for a in c)]
+        bn_quota = min(len(bn_clusters), max(4, max_clusters // 4))
+        selected_clusters = (other_clusters[: max_clusters - bn_quota] + bn_clusters[:bn_quota])[:max_clusters]
         edition_slot = current_edition_slot()
 
-        for cluster in clusters[:max_clusters]:
+        for cluster in selected_clusters:
             non_hindi = [a for a in cluster if a.language != "hi"]
             if not non_hindi:
                 # Strict DPR Hindi rule: original Hindi headline + direct link ONLY

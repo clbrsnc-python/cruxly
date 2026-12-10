@@ -233,7 +233,9 @@ Follow EVERY editorial guardrail strictly:
 6. BENGALI EDITORIAL STANDARD (TOP PRIORITY):
    - Write natural, authoritative West Bengal Kolkata broadsheet prose (মান্য চলিত রীতি — Anandabazar / Sangbad Pratidin editorial tone).
    - Strictly obey Paschimbanga Bangla Akademi spelling: গ্রেফতার (never গ্রেপ্তার), ইজরায়েল (never ইসরাইল/ইসরায়েল), মায়ানমার (never মিয়ানমার), ভুয়ো (never ভুয়া), সরকারি (never সরকারী), জরুরি (never জরুরী), জানুয়ারি, ফেব্রুয়ারি, চাকরি, তৈরি, দাবি, শ্রেণি, গাড়ি, বাড়ি, পাখি, হাতি, খুশি.
+   - Use accurate Kolkata broadsheet proper-noun transliterations: Noida -> নয়ডা (never নোইডা), Yuva Sathi -> যুবসাথী, Mumbai -> মুম্বই, Lucknow -> লখনউ, Bengaluru -> বেঙ্গালুরু, Karnataka -> কর্ণাটক.
    - NEVER use Sadhu-bhasha verbs (করিয়াছেন, হইয়াছে) or Hindi calques (never use "৪৫ বছরীয়" — always write "৪৫ বছর বয়সী").
+   - Always populate EVERY field of summary_bn (brief, standard, detailed, what_happened, important_details) in natural Bengali.
    - If the original clipping is in Bengali, draft the Bengali directly from the Bengali source rather than back-translating from English.`;
 
   const jsonContract = `Return ONLY valid JSON with exact keys: headline_en, headline_bn, primary_genre, secondary_genres (array), geography ("State"|"National"|"International"), state_name (string or null), is_breaking (boolean), is_sensitive (boolean), summary_en ({brief, standard, detailed, what_happened, important_details, different_perspectives, what_happens_next}), summary_bn ({brief, standard, detailed, what_happened, important_details, different_perspectives, what_happens_next}).`;

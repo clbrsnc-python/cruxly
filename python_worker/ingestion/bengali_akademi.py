@@ -16,6 +16,11 @@ BANGLA_AKADEMI_SPELLING_MAP: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?<![\u0980-\u09FF])নাস্তা(?![\u0980-\u09FF])"), "জলখাবার"),
     (re.compile(r"(?<![\u0980-\u09FF])গোসল(?![\u0980-\u09FF])"), "স্নান"),
     (re.compile(r"(?<![\u0980-\u09FF])দাওয়াত(?![\u0980-\u09FF])"), "আমন্ত্রণ"),
+    # Standard Kolkata broadsheet proper-noun transliterations
+    (re.compile(r"(?<![\u0980-\u09FF])নোইডা"), "নয়ডা"),
+    (re.compile(r"(?<![\u0980-\u09FF])নইডা"), "নয়ডা"),
+    (re.compile(r"(?<![\u0980-\u09FF])মুম্বাই"), "মুম্বই"),
+    (re.compile(r"(?<![\u0980-\u09FF])লখনৌ"), "লখনউ"),
     # Archaic long-ঈ -> Modern Paschimbanga Bangla Akademi short-ই
     (re.compile(r"(?<![\u0980-\u09FF])সরকারী(?![\u0980-\u09FF])"), "সরকারি"),
     (re.compile(r"(?<![\u0980-\u09FF])বেসরকারী(?![\u0980-\u09FF])"), "বেসরকারি"),
@@ -51,7 +56,8 @@ _BN_NUM_WORDS = (
     "ত্রিশ|পঁয়ত্রিশ|চল্লিশ|পঁয়তাল্লিশ|পঞ্চাশ|ষাট|সত্তর|আশি|নব্বই"
 )
 _AGE_CALQUE_RE = re.compile(rf"([০-৯0-9]+|{_BN_NUM_WORDS})[\s\-\u2010-\u2015]*বছরীয়?[াীের]*")
-_QUOTE_SUFFIX_RE = re.compile(r"([‘’'\"])([েয়কেতর])")
+# Move Bengali case suffixes inside CLOSING quotation marks only (never touch opening quotes or split য়)
+_QUOTE_SUFFIX_RE = re.compile(r"(?<=[\u0980-\u09FF])([’'\"])(এর|কে|তে|টা|টি|য়|ে|র)(?![\u0980-\u09FF])")
 
 _ASTROLOGY_RE = re.compile(
     r"(\bhoroscope\b|\bastrology\b|\bzodiac\b|\btarot\b|\bpanchang\b|\brashifal\b|"

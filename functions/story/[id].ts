@@ -28,15 +28,26 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       `;
       if (rows.length > 0) {
         const row = rows[0] as { headline_en: string; brief?: string };
-        const safeTitle = `${row.headline_en} — Cruxly`.replace(/"/g, '&quot;');
-        const safeDesc = (row.brief || 'Read deeper. Faster.').slice(0, 200).replace(/"/g, '&quot;');
+        const safeHeadline = row.headline_en.replace(/"/g, '&quot;');
+        const safeBrief = (row.brief || '').slice(0, 160).replace(/"/g, '&quot;');
+        const safeDesc = safeBrief
+          ? `Read deeper. Faster. — ${safeHeadline}: ${safeBrief}`
+          : `Read deeper. Faster. — ${safeHeadline}`;
         const origin = (env.APP_URL || new URL(request.url).origin).replace(/\/+$/, '');
-        const ogBlock = `<title>${safeTitle}</title>
-    <meta property="og:title" content="${safeTitle}" />
-    <meta property="og:description" content="${safeDesc}" />
-    <meta property="og:url" content="${origin}/story/${params.id}" />
-    <meta property="og:image" content="${origin}/assets/aistudio/cruxly_logo_c586d508.jpg" />`;
-        html = html.replace('<title>Cruxly — Read deeper. Faster.</title>', ogBlock);
+        html = html
+          .replace('<title>Cruxly — Read deeper. Faster.</title>', `<title>${safeHeadline} — Cruxly</title>`)
+          .replace(
+            '<meta property="og:title" content="Cruxly" />',
+            '<meta property="og:title" content="Cruxly — Read deeper. Faster." />',
+          )
+          .replace(
+            '<meta property="og:description" content="Read deeper. Faster." />',
+            `<meta property="og:description" content="${safeDesc}" />\n    <meta property="og:url" content="${origin}/story/${params.id}" />`,
+          )
+          .replace(
+            '<meta property="og:image" content="https://cruxly.pages.dev/assets/aistudio/cruxly_logo_c586d508.jpg" />',
+            `<meta property="og:image" content="${origin}/assets/aistudio/cruxly_logo_c586d508.jpg" />`,
+          );
       }
     } catch {
       // Fall through to standard SPA HTML

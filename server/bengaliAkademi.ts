@@ -14,6 +14,12 @@ export const BANGLA_AKADEMI_SPELLING_MAP: Array<[RegExp, string]> = [
   [/(?<![\u0980-\u09FF])গোসল(?![\u0980-\u09FF])/g, 'স্নান'],
   [/(?<![\u0980-\u09FF])দাওয়াত(?![\u0980-\u09FF])/g, 'আমন্ত্রণ'],
 
+  // Standard Kolkata broadsheet proper-noun transliterations
+  [/(?<![\u0980-\u09FF])নোইডা/g, 'নয়ডা'],
+  [/(?<![\u0980-\u09FF])নইডা/g, 'নয়ডা'],
+  [/(?<![\u0980-\u09FF])মুম্বাই/g, 'মুম্বই'],
+  [/(?<![\u0980-\u09FF])লখনৌ/g, 'লখনউ'],
+
   // Archaic long-ঈ -> Modern Paschimbanga Bangla Akademi short-ই
   [/(?<![\u0980-\u09FF])সরকারী(?![\u0980-\u09FF])/g, 'সরকারি'],
   [/(?<![\u0980-\u09FF])বেসরকারী(?![\u0980-\u09FF])/g, 'বেসরকারি'],
@@ -59,8 +65,8 @@ export function applyBanglaAkademiOrthography(input: string): string {
     text = text.replace(pattern, replacement);
   }
   text = text.replace(AGE_CALQUE_REGEX, '$1 বছর বয়সী');
-  // Keep Bengali case suffixes inside quotation marks
-  text = text.replace(/([‘’'"])([েয়কেতর])/g, '$2$1');
+  // Keep Bengali case suffixes inside CLOSING quotation marks only (never touch opening quotes or split nukta letters like য়)
+  text = text.replace(/(?<=[\u0980-\u09FF])([’'"])(এর|কে|তে|টা|টি|য়|ে|র)(?![\u0980-\u09FF])/g, '$2$1');
   return text.replace(/\s+/g, ' ').trim();
 }
 
