@@ -1,0 +1,60 @@
+@import "tailwindcss";
+
+:root {
+  --bg-burgundy-start: #3c0612;
+  --bg-burgundy-end: #24020a;
+  --bg-banner-navy: #0b2545;
+  --accent-gold: #d4af37;
+  --accent-gold-light: #e5c158;
+  --banner-dateline: #f8e7b4;
+  --bg-canvas: #f4f1ea;
+  --bg-paper: #fbf9f4;
+  --bg-surface-muted: #efe9da;
+  --border-hairline: #c8bfa8;
+  --border-subtle: #e2dac8;
+  --text-ink: #1d120a;
+  --text-body: #2b1e12;
+  --text-muted: #5c4938;
+  --text-kicker: #7a1c24;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: "Times New Roman", Georgia, serif;
+    background-color: var(--bg-canvas);
+    color: var(--text-ink);
+    margin: 0;
+    padding: 0;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  input,
+  select,
+  textarea,
+  table {
+    font-family: "Times New Roman", Georgia, serif;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent-gold);
+    outline-offset: 2px;
+  }
+}
+
+.font-editorial {
+  font-family: "Playfair Display", "Times New Roman", Georgia, serif;
+}
+
+.font-masthead-statesman {
+  font-family: "Grenze Gotisch", "Playfair Display", Georgia, serif;
+}
+
+.font-bengali {
+  font-family: "Noto Serif Bengali", "Times New Roman", serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

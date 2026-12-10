@@ -1,0 +1,6 @@
+name = "cruxly"
+compatibility_date = "2026-01-01"
+pages_build_output_dir = "dist"
+
+# Set secrets in Cloudflare Pages dashboard -> Settings -> Environment Variables:
+# DATABASE_URL, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SESSION_SECRET, SUPER_ADMIN_EMAIL, APP_URL

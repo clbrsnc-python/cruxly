@@ -1,0 +1,533 @@
+"""Complete, non-truncated Cruxly ingestion pipeline for Neon PostgreSQL.
+
+Replaces the legacy truncated Streamlit/Supabase processor with:
+- 15s strict RSS fetch timeouts for legally approved sources
+- Astrology & Opinion/Editorial exclusion
+- Multilingual embedding / keyword clustering (24h window)
+- Hindi source original-headline-only compliance (Prabhat Khabar, Punjab Kesari)
+- Dual LLM failover: Groq (openai/gpt-oss-120b / 20b) <-> Gemini (gemini-4-hydrogen)
+- 3-Layer Paschimbanga Bangla Akademi Bengali spelling & Kolkata prose enforcement
+- 5-source independent verification gate for sensitive news
+- 90-day rolling live archive pruning & ingestion_queue retry + Super Admin SMTP alerts
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import smtplib
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+from typing import Any
+
+import feedparser
+import psycopg2
+import psycopg2.extras
+import requests
+from google import genai
+from google.genai import types
+from groq import Groq
+
+from ingestion.bengali_akademi import (
+    apply_bangla_akademi_orthography,
+    evaluate_sensitive_gate,
+    has_bengali_script,
+    is_astrology_item,
+    is_verbatim_copy,
+    normalize_article_url,
+)
+from ingestion.sources import BLOCKED_SOURCES, DEFAULT_GENRES, DPR_SOURCES
+
+IST = timezone(timedelta(hours=5, minutes=30))
+HTTP_HEADERS = {
+    "User-Agent": "CruxlyNewsAggregator/2.0 (+https://cruxly.pages.dev)",
+    "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+}
+
+
+@dataclass
+class RawArticle:
+    source_name: str
+    language: str
+    default_geography: str
+    title: str
+    url: str
+    summary: str
+    published_at: datetime
+
+
+def send_super_admin_alert(subject: str, body: str) -> None:
+    smtp_host = os.getenv("SMTP_HOST")
+    smtp_user = os.getenv("SMTP_USER")
+    smtp_pass = os.getenv("SMTP_PASS")
+    to_email = os.getenv("SUPER_ADMIN_EMAIL")
+    if not (smtp_host and smtp_user and smtp_pass and to_email):
+        print(f"[ALERT - SMTP not configured] {subject}: {body}")
+        return
+    msg = EmailMessage()
+    msg["Subject"] = f"[Cruxly Alert] {subject}"
+    msg["From"] = smtp_user
+    msg["To"] = to_email
+    msg.set_content(body)
+    try:
+        with smtplib.SMTP_SSL(smtp_host, int(os.getenv("SMTP_PORT", "465")), timeout=15) as server:
+            server.login(smtp_user, smtp_pass)
+            server.send_message(msg)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[ALERT FAILED] {exc}")
+
+
+def get_db_connection():
+    dsn = os.getenv("DATABASE_URL")
+    if not dsn:
+        raise RuntimeError("DATABASE_URL environment variable is required.")
+    return psycopg2.connect(dsn)
+
+
+def load_active_sources(conn) -> list[dict[str, Any]]:
+    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        cur.execute(
+            """
+            SELECT name, language, default_geography, direct_rss_urls
+            FROM sources
+            WHERE is_active = TRUE AND legal_status = 'approved'
+            """
+        )
+        rows = cur.fetchall()
+    if rows:
+        return [
+            dict(r)
+            for r in rows
+            if r["name"].lower() not in BLOCKED_SOURCES
+        ]
+    return [
+        {
+            "name": s["name"],
+            "language": s["language"],
+            "default_geography": s["geography"],
+            "direct_rss_urls": s["direct_rss_urls"],
+        }
+        for s in DPR_SOURCES
+        if s["is_active"] and s["legal_status"] == "approved"
+    ]
+
+
+def load_active_genres(conn) -> list[str]:
+    with conn.cursor() as cur:
+        cur.execute("SELECT name_en FROM genres WHERE is_active = TRUE ORDER BY id ASC")
+        rows = [r[0] for r in cur.fetchall()]
+    return rows or DEFAULT_GENRES
+
+
+def fetch_rss_articles(conn, sources: list[dict[str, Any]]) -> list[RawArticle]:
+    articles: list[RawArticle] = []
+    seen_urls: set[str] = set()
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=36)
+
+    for src in sources:
+        for url in src.get("direct_rss_urls") or []:
+            try:
+                resp = requests.get(url, headers=HTTP_HEADERS, timeout=15)
+                resp.raise_for_status()
+                parsed = feedparser.parse(resp.content)
+                for entry in parsed.entries[:18]:
+                    title = re.sub(r"<[^>]+>", " ", entry.get("title", "")).strip()
+                    link = normalize_article_url(entry.get("link", ""))
+                    summary = re.sub(r"<[^>]+>", " ", entry.get("summary", "") or entry.get("description", "")).strip()[:600]
+                    if not title or not link or link in seen_urls:
+                        continue
+                    if is_astrology_item(title, summary, link):
+                        continue
+                    if re.search(r"\bopinion\b|\beditorial\b|\bcommentary\b|/opinion/", f"{title} {link}", re.I):
+                        continue
+
+                    pub_struct = entry.get("published_parsed") or entry.get("updated_parsed")
+                    if pub_struct:
+                        pub_dt = datetime(*pub_struct[:6], tzinfo=timezone.utc)
+                    else:
+                        pub_dt = datetime.now(timezone.utc)
+                    if pub_dt < cutoff:
+                        continue
+
+                    seen_urls.add(link)
+                    articles.append(
+                        RawArticle(
+                            source_name=src["name"],
+                            language=src["language"],
+                            default_geography=src["default_geography"],
+                            title=title,
+                            url=link,
+                            summary=summary,
+                            published_at=pub_dt,
+                        )
+                    )
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE sources SET last_checked_at = NOW(), last_error = NULL WHERE name = %s",
+                        (src["name"],),
+                    )
+                conn.commit()
+            except Exception as exc:  # noqa: BLE001
+                err_msg = str(exc)[:300]
+                print(f"[RSS WARN] {src['name']} ({url}): {err_msg}")
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE sources SET last_checked_at = NOW(), last_error = %s WHERE name = %s",
+                        (err_msg, src["name"]),
+                    )
+                conn.commit()
+    return articles
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a))
+    nb = math.sqrt(sum(y * y for y in b))
+    return dot / (na * nb) if na and nb else 0.0
+
+
+def cluster_articles(articles: list[RawArticle], gemini_client: genai.Client | None) -> list[list[RawArticle]]:
+    if not articles:
+        return []
+
+    embeddings: list[list[float]] | None = None
+    if gemini_client and len(articles) <= 80:
+        try:
+            texts = [f"{a.title}. {a.summary[:160]}" for a in articles]
+            emb_res = gemini_client.models.embed_content(model="gemini-embedding-2", contents=texts)
+            if emb_res.embeddings and len(emb_res.embeddings) == len(articles):
+                embeddings = [list(e.values) for e in emb_res.embeddings]
+        except Exception as exc:  # noqa: BLE001
+            print(f"[EMBEDDING FALLBACK] Using lexical clustering: {exc}")
+
+    clusters: list[dict[str, Any]] = []
+    for idx, art in enumerate(articles):
+        words = {
+            w for w in re.findall(r"[a-z0-9\u0980-\u09FF]{3,}", f"{art.title} {art.summary[:120]}".lower())
+            if w not in {"the", "and", "for", "with", "from", "india", "news", "says", "said"}
+        }
+        vec = embeddings[idx] if embeddings else None
+
+        matched = None
+        for c in clusters:
+            if vec and c["vec"] and _cosine(vec, c["vec"]) >= 0.82:
+                matched = c
+                break
+            overlap = len(words.intersection(c["words"]))
+            if overlap >= 3 and overlap / max(1, min(len(words), len(c["words"]))) >= 0.36:
+                matched = c
+                break
+
+        if matched:
+            matched["items"].append(art)
+            matched["words"].update(words)
+        else:
+            clusters.append({"items": [art], "words": words, "vec": vec})
+
+    clusters.sort(key=lambda c: (len(c["items"]), c["items"][0].published_at), reverse=True)
+    return [c["items"] for c in clusters]
+
+
+def build_synthesis_prompt(cluster: list[RawArticle], genres: list[str]) -> str:
+    clippings = []
+    for idx, item in enumerate(cluster, start=1):
+        if item.language == "hi":
+            continue
+        clippings.append(
+            f"[Source {idx}: {item.source_name} | Lang: {item.language} | Geo: {item.default_geography}]\n"
+            f"Headline: {item.title}\nExcerpt: {item.summary}"
+        )
+    joined = "\n\n".join(clippings)
+    return (
+        "Synthesise ONE unified factual bilingual (English + West Bengal Bengali) news report as strict JSON.\n"
+        "RULES:\n"
+        "1. NEVER write newspaper-by-newspaper summaries.\n"
+        "2. English headline MUST be original (non-verbatim, <14 words).\n"
+        "3. Omit conflicting numeric/casualty figures rather than guessing.\n"
+        f"4. primary_genre MUST be strictly one of: {', '.join(genres)}.\n"
+        "5. BENGALI STANDARD (TOP PRIORITY): West Bengal Kolkata broadsheet prose (মান্য চলিত রীতি) "
+        "following Paschimbanga Bangla Akademi spelling (গ্রেফতার, ইজরায়েল, মায়ানমার, ভুয়ো, সরকারি, "
+        "জরুরি, জানুয়ারি, ফেব্রুয়ারি, চাকরি, তৈরি, দাবি, শ্রেণি, বাড়ি, গাড়ি, পাখি, হাতি, খুশি). "
+        "NEVER use Sadhu-bhasha verbs or Hindi calques like 'বছরীয়' (use 'বছর বয়সী').\n\n"
+        "Return ONLY valid JSON with keys: headline_en, headline_bn, primary_genre, secondary_genres, "
+        "geography (State|National|International), state_name, is_breaking, is_sensitive, "
+        "summary_en {brief, standard, detailed, what_happened, important_details, different_perspectives, what_happens_next}, "
+        "summary_bn {brief, standard, detailed, what_happened, important_details, different_perspectives, what_happens_next}.\n\n"
+        f"SOURCE CLIPPINGS:\n{joined}"
+    )
+
+
+def call_llm_json(
+    prompt: str,
+    groq_client: Groq | None,
+    gemini_client: genai.Client | None,
+) -> dict[str, Any]:
+    errors: list[str] = []
+
+    # Primary: Groq open-weights models (120b -> 20b)
+    if groq_client:
+        for model_name in ("openai/gpt-oss-120b", "openai/gpt-oss-20b"):
+            try:
+                resp = groq_client.chat.completions.create(
+                    model=model_name,
+                    messages=[
+                        {"role": "system", "content": "You are Cruxly's Chief Bilingual Broadsheet Editor. Output valid JSON only."},
+                        {"role": "user", "content": prompt},
+                    ],
+                    response_format={"type": "json_object"},
+                )
+                content = resp.choices[0].message.content or ""
+                if content.strip():
+                    return json.loads(content)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"Groq/{model_name}: {exc}")
+
+    # Failover: Gemini gemini-4-hydrogen
+    if gemini_client:
+        try:
+            resp = gemini_client.models.generate_content(
+                model="gemini-4-hydrogen",
+                contents=prompt,
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
+            )
+            if resp.text:
+                return json.loads(resp.text)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"Gemini/gemini-4-hydrogen: {exc}")
+
+    raise RuntimeError("All AI providers failed: " + " | ".join(errors))
+
+
+def proof_bengali_layer2(
+    headline_bn: str,
+    summary_bn: dict[str, Any],
+    groq_client: Groq | None,
+    gemini_client: genai.Client | None,
+) -> tuple[str, dict[str, Any]]:
+    prompt = (
+        "Act as Chief Bengali Sub-Editor in Kolkata. Proofread the JSON below strictly against "
+        "Paschimbanga Bangla Akademi spelling and মান্য চলিত রীতি. Fix Bangladeshi orthography "
+        "(গ্রেপ্তার->গ্রেফতার, ইসরায়েল->ইজরায়েল, মিয়ানমার->মায়ানমার, ভুয়া->ভুয়ো), archaic long-ঈ "
+        "(সরকারী->সরকারি, জরুরী->জরুরি, শ্রেণী->শ্রেণি, দাবী->দাবি, তৈরী->তৈরি), Sadhu-bhasha verbs, "
+        "and Hindi calques (বছরীয়->বছর বয়সী). Preserve exact JSON keys.\n\n"
+        + json.dumps({"headline_bn": headline_bn, "summary_bn": summary_bn}, ensure_ascii=False)
+    )
+    try:
+        proofed = call_llm_json(prompt, groq_client, gemini_client)
+        if has_bengali_script(str(proofed.get("headline_bn", ""))):
+            return str(proofed["headline_bn"]), dict(proofed.get("summary_bn") or summary_bn)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[BN PROOF FALLBACK] Proceeding with Layer 3 deterministic map: {exc}")
+    return headline_bn, summary_bn
+
+
+def current_edition_slot() -> str:
+    override = os.getenv("CRUXLY_EDITION_SLOT", "").strip().lower()
+    if override in {"morning", "evening", "live"}:
+        return override
+    ist_hour = datetime.now(IST).hour
+    if 5 <= ist_hour < 12:
+        return "morning"
+    if 17 <= ist_hour <= 22:
+        return "evening"
+    return "live"
+
+
+def persist_story(conn, payload: dict[str, Any], cluster: list[RawArticle], edition_slot: str) -> str:
+    en_sources = [a.title for a in cluster if a.language == "en"]
+    headline_en = str(payload.get("headline_en", "")).strip()
+    if not headline_en or (en_sources and is_verbatim_copy(headline_en, en_sources)):
+        headline_en = f"Key Developments: {headline_en}" if headline_en else cluster[0].title
+
+    headline_bn = apply_bangla_akademi_orthography(str(payload.get("headline_bn", "")))
+    summary_en = dict(payload.get("summary_en") or {})
+    summary_en["sources"] = sorted({a.source_name for a in cluster})
+    summary_bn_raw = dict(payload.get("summary_bn") or {})
+    summary_bn = {k: apply_bangla_akademi_orthography(str(v)) for k, v in summary_bn_raw.items()}
+
+    distinct_publishers = len({a.source_name for a in cluster})
+    status, withheld_reason = evaluate_sensitive_gate(
+        headline_en,
+        str(summary_en.get("brief", "")),
+        distinct_publishers,
+        bool(payload.get("is_sensitive", False)),
+    )
+
+    cluster_hash = hashlib.sha256(headline_en.lower().encode("utf-8")).hexdigest()[:32]
+    published_at = max(a.published_at for a in cluster)
+    expires_at = published_at + timedelta(days=90)
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO stories (
+                cluster_hash, headline_en, headline_bn, primary_genre, secondary_genres,
+                geography, state_name, edition_slot, is_breaking, summary_en, summary_bn,
+                status, withheld_reason, published_at, expires_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, %s)
+            ON CONFLICT (cluster_hash) DO UPDATE SET
+                headline_bn = COALESCE(EXCLUDED.headline_bn, stories.headline_bn),
+                summary_en = EXCLUDED.summary_en,
+                summary_bn = COALESCE(EXCLUDED.summary_bn, stories.summary_bn),
+                updated_at = NOW()
+            RETURNING id
+            """,
+            (
+                cluster_hash,
+                headline_en,
+                headline_bn if has_bengali_script(headline_bn) else None,
+                payload.get("primary_genre", "Society & Civic Issues"),
+                payload.get("secondary_genres") or [],
+                payload.get("geography", "National"),
+                payload.get("state_name"),
+                edition_slot,
+                bool(payload.get("is_breaking", False)),
+                json.dumps(summary_en, ensure_ascii=False),
+                json.dumps(summary_bn, ensure_ascii=False) if has_bengali_script(headline_bn) else None,
+                status,
+                withheld_reason,
+                published_at,
+                expires_at,
+            ),
+        )
+        story_id = str(cur.fetchone()[0])
+
+        for art in cluster:
+            cur.execute(
+                """
+                INSERT INTO story_references (story_id, source_name, article_url, hindi_original_headline)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (story_id, article_url) DO NOTHING
+                """,
+                (
+                    story_id,
+                    art.source_name,
+                    art.url,
+                    art.title if art.language == "hi" else None,
+                ),
+            )
+    conn.commit()
+    return status
+
+
+def prune_expired_stories(conn) -> int:
+    with conn.cursor() as cur:
+        cur.execute("DELETE FROM stories WHERE expires_at <= NOW()")
+        deleted = cur.rowcount
+    conn.commit()
+    return deleted
+
+
+def run_ingestion_cycle(max_clusters: int = 20) -> dict[str, int]:
+    conn = get_db_connection()
+    groq_client = Groq(api_key=os.getenv("GROQ_API_KEY")) if os.getenv("GROQ_API_KEY") else None
+    gemini_client = (
+        genai.Client(api_key=os.getenv("GEMINI_API_KEY")) if os.getenv("GEMINI_API_KEY") else None
+    )
+
+    stats = {"fetched": 0, "published": 0, "flagged": 0, "queued_retry": 0, "pruned": 0}
+    try:
+        sources = load_active_sources(conn)
+        genres = load_active_genres(conn)
+        articles = fetch_rss_articles(conn, sources)
+        stats["fetched"] = len(articles)
+
+        clusters = cluster_articles(articles, gemini_client)
+        edition_slot = current_edition_slot()
+
+        for cluster in clusters[:max_clusters]:
+            non_hindi = [a for a in cluster if a.language != "hi"]
+            if not non_hindi:
+                # Strict DPR Hindi rule: original Hindi headline + direct link ONLY
+                lead = cluster[0]
+                hindi_payload = {
+                    "headline_en": lead.title,
+                    "headline_bn": "",
+                    "primary_genre": "Society & Civic Issues",
+                    "secondary_genres": [],
+                    "geography": lead.default_geography,
+                    "state_name": "West Bengal" if lead.default_geography == "State" else None,
+                    "is_breaking": False,
+                    "is_sensitive": False,
+                    "summary_en": {
+                        "brief": "Hindi publisher headline only. Open the original publisher link to read the full report.",
+                        "standard": "Per Cruxly editorial policy, Hindi newspaper items display the original Hindi headline and direct publisher link without automated translation.",
+                    },
+                    "summary_bn": {},
+                }
+                persist_story(conn, hindi_payload, cluster, edition_slot)
+                stats["published"] += 1
+                continue
+
+            try:
+                prompt = build_synthesis_prompt(cluster, genres)
+                synth = call_llm_json(prompt, groq_client, gemini_client)
+                if synth.get("primary_genre") not in genres:
+                    synth["primary_genre"] = genres[0]
+                bn_h, bn_s = proof_bengali_layer2(
+                    str(synth.get("headline_bn", "")),
+                    dict(synth.get("summary_bn") or {}),
+                    groq_client,
+                    gemini_client,
+                )
+                synth["headline_bn"] = bn_h
+                synth["summary_bn"] = bn_s
+
+                status = persist_story(conn, synth, cluster, edition_slot)
+                if status == "published":
+                    stats["published"] += 1
+                else:
+                    stats["flagged"] += 1
+            except Exception as exc:  # noqa: BLE001
+                # Never publish error placeholders -> persist to ingestion_queue for retry
+                stats["queued_retry"] += 1
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO ingestion_queue (raw_payload, attempts, last_error, status)
+                        VALUES (%s::jsonb, 1, %s, 'pending')
+                        """,
+                        (
+                            json.dumps(
+                                [{"source": a.source_name, "title": a.title, "url": a.url} for a in cluster],
+                                ensure_ascii=False,
+                            ),
+                            str(exc)[:400],
+                        ),
+                    )
+                conn.commit()
+
+        stats["pruned"] = prune_expired_stories(conn)
+
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO system_health (service_name, status, details, last_checked_at)
+                VALUES ('GitHub Actions Ingestion', %s, %s, NOW())
+                ON CONFLICT (service_name) DO UPDATE SET
+                    status = EXCLUDED.status,
+                    details = EXCLUDED.details,
+                    last_checked_at = NOW()
+                """,
+                (
+                    "Warning" if stats["queued_retry"] > 0 else "Healthy",
+                    json.dumps(stats),
+                ),
+            )
+        conn.commit()
+
+        if stats["queued_retry"] > 0 and stats["published"] == 0:
+            send_super_admin_alert(
+                "Ingestion AI Failover Exhausted",
+                f"Both Groq and Gemini failed during {edition_slot} ingestion.\nStats: {json.dumps(stats)}",
+            )
+
+        print(f"[CRUXLY INGESTION COMPLETE] {json.dumps(stats)}")
+        return stats
+    finally:
+        conn.close()

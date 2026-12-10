@@ -1,2 +1,20 @@
-# cruxly
-Cruxly is a personalised news intelligence platform intended to collect reporting different multilingual newspapers; analyse and cross-verify related reports; and publish original consolidated abridged news summaries in English and Bengali. It provides personalised live news, breaking updates, scheduled editions and a searchable archive
+<div align="center">
+<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
+</div>
+
+# Run and deploy your AI Studio app
+
+This contains everything you need to run your app locally.
+
+View your app in AI Studio: https://ai.studio/apps/ae75e9a8-f8f0-41fa-8c89-29653bf3054c
+
+## Run Locally
+
+**Prerequisites:**  Node.js
+
+
+1. Install dependencies:
+   `npm install`
+2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
+3. Run the app:
+   `npm run dev`

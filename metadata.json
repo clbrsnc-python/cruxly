@@ -1,0 +1,6 @@
+{
+  "name": "Cruxly — Read deeper. Faster.",
+  "description": "Bilingual English and West Bengal standard Bengali personalised news intelligence portal consolidating multi-newspaper reporting with direct publisher attribution.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
