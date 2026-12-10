@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from typing import Any
+from urllib.parse import urlparse
 
 import feedparser
 import psycopg2
@@ -164,13 +165,108 @@ def load_recent_ingested_urls(conn) -> set[str]:
         return {normalize_article_url(row[0]) for row in cur.fetchall() if row[0]}
 
 
+def _extract_root_domain(urls: list[str]) -> str | None:
+    for raw in urls:
+        try:
+            host = (urlparse(raw).hostname or "").lower().strip()
+            if host.startswith("www."):
+                host = host[4:]
+            if host and "." in host and "google.com" not in host and "feedburner.com" not in host:
+                return host
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def _parse_newsdata_pubdate(raw: str | None) -> datetime:
+    if not raw:
+        return datetime.now(timezone.utc)
+    cleaned = raw.strip().replace("Z", "+00:00")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            dt = datetime.strptime(cleaned, fmt)
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    try:
+        dt = datetime.fromisoformat(cleaned)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return datetime.now(timezone.utc)
+
+
+def fetch_newsdata_for_source(
+    src: dict[str, Any],
+    api_key: str,
+    seen_urls: set[str],
+) -> tuple[list[RawArticle], str | None]:
+    domain = _extract_root_domain(src.get("direct_rss_urls") or [])
+    if not domain:
+        return [], "No publisher domain configured for NewsData.io fallback."
+
+    params: dict[str, str] = {
+        "apikey": api_key,
+        "domainurl": domain,
+        "size": "10",
+    }
+    lang = (src.get("language") or "").strip().lower()
+    if lang in {"en", "bn", "hi"}:
+        params["language"] = lang
+
+    try:
+        resp = requests.get("https://newsdata.io/api/1/latest", params=params, timeout=15)
+        data = resp.json() if resp.content else {}
+        if resp.status_code != 200 or data.get("status") != "success":
+            err_detail = data.get("results", {}).get("message") if isinstance(data.get("results"), dict) else None
+            return [], f"NewsData.io HTTP {resp.status_code}: {err_detail or resp.text[:160]}"
+
+        # NewsData.io free tier has ~12h delay, so allow a 36h window (deduped via seen_urls)
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=36)
+        found: list[RawArticle] = []
+        for item in data.get("results") or []:
+            title = re.sub(r"<[^>]+>", " ", str(item.get("title") or "")).strip()
+            link = normalize_article_url(str(item.get("link") or ""))
+            summary = re.sub(r"<[^>]+>", " ", str(item.get("description") or "")).strip()[:600]
+            if not title or not link or link in seen_urls:
+                continue
+            if is_astrology_item(title, summary, link):
+                continue
+            if re.search(r"\bopinion\b|\beditorial\b|\bcommentary\b|/opinion/", f"{title} {link}", re.I):
+                continue
+
+            pub_dt = _parse_newsdata_pubdate(item.get("pubDate"))
+            if pub_dt < cutoff:
+                continue
+
+            seen_urls.add(link)
+            found.append(
+                RawArticle(
+                    source_name=src["name"],
+                    language=src["language"],
+                    default_geography=src["default_geography"],
+                    title=title,
+                    url=link,
+                    summary=summary,
+                    published_at=pub_dt,
+                )
+            )
+        return found, None
+    except Exception as exc:  # noqa: BLE001
+        return [], f"NewsData.io request error: {str(exc)[:200]}"
+
+
 def fetch_rss_articles(conn, sources: list[dict[str, Any]]) -> list[RawArticle]:
     articles: list[RawArticle] = []
     seen_urls: set[str] = load_recent_ingested_urls(conn)
     lookback_hours = int(os.getenv("CRUXLY_LOOKBACK_HOURS", "18"))
     cutoff = datetime.now(timezone.utc) - timedelta(hours=lookback_hours)
+    newsdata_key = (os.getenv("NEWSDATA_API_KEY") or "").strip()
 
     for src in sources:
+        rss_added = 0
+        rss_failed = False
+        last_rss_err: str | None = None
+
         for url in src.get("direct_rss_urls") or []:
             try:
                 resp = requests.get(url, headers=HTTP_HEADERS, timeout=15)
@@ -207,21 +303,33 @@ def fetch_rss_articles(conn, sources: list[dict[str, Any]]) -> list[RawArticle]:
                             published_at=pub_dt,
                         )
                     )
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "UPDATE sources SET last_checked_at = NOW(), last_error = NULL WHERE name = %s",
-                        (src["name"],),
-                    )
-                conn.commit()
+                    rss_added += 1
             except Exception as exc:  # noqa: BLE001
-                err_msg = str(exc)[:300]
-                print(f"[RSS WARN] {src['name']} ({url}): {err_msg}")
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "UPDATE sources SET last_checked_at = NOW(), last_error = %s WHERE name = %s",
-                        (err_msg, src["name"]),
-                    )
-                conn.commit()
+                rss_failed = True
+                last_rss_err = str(exc)[:300]
+                print(f"[RSS WARN] {src['name']} ({url}): {last_rss_err}")
+
+        # If direct RSS failed (e.g. 403/404/410/500) and NEWSDATA_API_KEY is configured, fall back cleanly to NewsData.io API
+        final_error = last_rss_err if (rss_failed and rss_added == 0) else None
+        if rss_failed and rss_added == 0 and newsdata_key:
+            nd_articles, nd_err = fetch_newsdata_for_source(src, newsdata_key, seen_urls)
+            if nd_articles:
+                articles.extend(nd_articles)
+                final_error = None
+                print(f"[NEWSDATA OK] {src['name']}: fetched {len(nd_articles)} items via NewsData.io")
+            elif nd_err:
+                final_error = nd_err[:300]
+                print(f"[NEWSDATA WARN] {src['name']}: {final_error}")
+            else:
+                final_error = None
+                print(f"[NEWSDATA OK] {src['name']}: 0 new items in last 36h")
+
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE sources SET last_checked_at = NOW(), last_error = %s WHERE name = %s",
+                (final_error, src["name"]),
+            )
+        conn.commit()
     return articles
 
 
