@@ -123,10 +123,23 @@ def load_active_genres(conn) -> list[str]:
     return rows or DEFAULT_GENRES
 
 
+def load_recent_ingested_urls(conn) -> set[str]:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT article_url
+            FROM story_references
+            WHERE created_at >= NOW() - INTERVAL '7 days'
+            """
+        )
+        return {normalize_article_url(row[0]) for row in cur.fetchall() if row[0]}
+
+
 def fetch_rss_articles(conn, sources: list[dict[str, Any]]) -> list[RawArticle]:
     articles: list[RawArticle] = []
-    seen_urls: set[str] = set()
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=36)
+    seen_urls: set[str] = load_recent_ingested_urls(conn)
+    lookback_hours = int(os.getenv("CRUXLY_LOOKBACK_HOURS", "18"))
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=lookback_hours)
 
     for src in sources:
         for url in src.get("direct_rss_urls") or []:
@@ -425,7 +438,11 @@ def prune_expired_stories(conn) -> int:
 
 def run_ingestion_cycle(max_clusters: int = 20) -> dict[str, int]:
     conn = get_db_connection()
-    groq_client = Groq(api_key=os.getenv("GROQ_API_KEY")) if os.getenv("GROQ_API_KEY") else None
+    groq_client = (
+        Groq(api_key=os.getenv("GROQ_API_KEY"), timeout=45.0, max_retries=1)
+        if os.getenv("GROQ_API_KEY")
+        else None
+    )
     gemini_client = (
         genai.Client(api_key=os.getenv("GEMINI_API_KEY")) if os.getenv("GEMINI_API_KEY") else None
     )
