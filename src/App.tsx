@@ -127,6 +127,20 @@ export default function App() {
     void hydrateAll();
   }, [hydrateAll]);
 
+  useEffect(() => {
+    if (activeSection === 'preferences' || activeSection === 'feed') {
+      api
+        .getMeta()
+        .then((meta) => {
+          setGenres(meta.genres);
+          setSourceNames(meta.sources.filter((s) => s.is_active).map((s) => s.name));
+        })
+        .catch(() => {
+          // Keep existing metadata
+        });
+    }
+  }, [activeSection]);
+
   // Listen for Google OAuth popup postMessage completion
   useEffect(() => {
     function handleMessage(event: MessageEvent) {
@@ -498,6 +512,10 @@ export default function App() {
             currentUser={user}
             onNewsIngested={() => {
               void fetchFeed();
+              void api.getMeta().then((meta) => {
+                setGenres(meta.genres);
+                setSourceNames(meta.sources.filter((s) => s.is_active).map((s) => s.name));
+              });
             }}
           />
         )}

@@ -216,21 +216,23 @@ async function synthesizeClusterWithFailover(
   allowedGenres: string[],
 ): Promise<{ briefing: SynthesizedBriefing; providerUsed: 'groq' | 'gemini' }> {
   const nonHindi = cluster.filter((c) => c.language !== 'hi');
+  const hasBnSource = nonHindi.some((c) => c.language === 'bn');
   const sourcePayload = nonHindi
     .map(
       (item, idx) =>
-        `[Source ${idx + 1}: ${item.sourceName} | Lang: ${item.language} | Geo: ${item.defaultGeography}]\nHeadline: ${item.title}\nExcerpt: ${item.description}`,
+        `[Source ${idx + 1}: ${item.sourceName} | Lang: ${item.language} | URL: ${item.link}]\nHeadline: ${item.title}\nExcerpt: ${item.description}`,
     )
     .join('\n\n');
 
   const systemInstruction = `You are the Chief Editor of Cruxly, a high-trust bilingual broadsheet news intelligence desk in Kolkata, India.
 Follow EVERY editorial guardrail strictly:
-1. Synthesise ONE unified factual news report from the provided clippings. NEVER write newspaper-by-newspaper summaries ("The Hindu reported..., TOI said...").
-2. Write an ORIGINAL, non-verbatim English headline (must NOT copy source headline phrasing).
-3. If two sources report conflicting numbers/casualties/figures, OMIT the conflicting figure rather than guessing.
-4. Choose primary_genre strictly from: ${allowedGenres.join(', ')}.
-5. Never include opinion, astrology, or speculation.
-6. BENGALI EDITORIAL STANDARD (TOP PRIORITY):
+1. Synthesise ONE unified factual news report from the provided clippings. NEVER write newspaper-by-newspaper summaries ("The Hindu reported..., TOI said..."). NEVER invent or hallucinate states, assemblies, countries, or people not explicitly present in the clippings.
+2. GEOGRAPHY ACCURACY (CRITICAL): Determine geography ("State"|"National"|"International") and state_name STRICTLY from the countries/cities/institutions actually named in the headline, excerpt, and URL (e.g., '/world/' or Israel/US/Europe -> "International" with state_name=null). NEVER assume a Bengali newspaper article is about West Bengal unless West Bengal or a West Bengal location/institution is explicitly named.
+3. Write an ORIGINAL, non-verbatim English headline (must NOT copy source headline phrasing) strictly faithful to the named entities in the clipping.
+4. If two sources report conflicting numbers/casualties/figures, OMIT the conflicting figure rather than guessing.
+5. Choose primary_genre strictly from: ${allowedGenres.join(', ')}.
+6. Never include opinion, astrology, or speculation.
+7. BENGALI EDITORIAL STANDARD (TOP PRIORITY):
    - Write natural, authoritative West Bengal Kolkata broadsheet prose (মান্য চলিত রীতি — Anandabazar / Sangbad Pratidin editorial tone).
    - Strictly obey Paschimbanga Bangla Akademi spelling: গ্রেফতার (never গ্রেপ্তার), ইজরায়েল (never ইসরাইল/ইসরায়েল), মায়ানমার (never মিয়ানমার), ভুয়ো (never ভুয়া), সরকারি (never সরকারী), জরুরি (never জরুরী), জানুয়ারি, ফেব্রুয়ারি, চাকরি, তৈরি, দাবি, শ্রেণি, গাড়ি, বাড়ি, পাখি, হাতি, খুশি.
    - Use accurate Kolkata broadsheet proper-noun transliterations: Noida -> নয়ডা (never নোইডা), Yuva Sathi -> যুবসাথী, Mumbai -> মুম্বই, Lucknow -> লখনউ, Bengaluru -> বেঙ্গালুরু, Karnataka -> কর্ণাটক.
@@ -240,19 +242,19 @@ Follow EVERY editorial guardrail strictly:
 
   const jsonContract = `Return ONLY valid JSON with exact keys: headline_en, headline_bn, primary_genre, secondary_genres (array), geography ("State"|"National"|"International"), state_name (string or null), is_breaking (boolean), is_sensitive (boolean), summary_en ({brief, standard, detailed, what_happened, important_details, different_perspectives, what_happens_next}), summary_bn ({brief, standard, detailed, what_happened, important_details, different_perspectives, what_happens_next}).`;
 
-  // 1. Primary: Groq open-weights LLM (openai/gpt-oss-120b -> 20b)
-  let parsed = await callGroqJson<SynthesizedBriefing>(
-    systemInstruction,
-    `${jsonContract}\n\nSynthesise the following verified publisher clippings:\n\n${sourcePayload}`,
-  );
+  const ai = getGeminiClient();
+  // 1. Primary: Groq for English clusters; Gemini primary for Bengali-source clusters (when GEMINI_API_KEY is available)
+  let parsed: SynthesizedBriefing | null =
+    hasBnSource && ai
+      ? null
+      : await callGroqJson<SynthesizedBriefing>(
+          systemInstruction,
+          `${jsonContract}\n\nSynthesise the following verified publisher clippings:\n\n${sourcePayload}`,
+        );
   let providerUsed: 'groq' | 'gemini' = 'groq';
 
-  // 2. Failover: Gemini gemini-4-hydrogen
-  const ai = getGeminiClient();
-  if (!parsed) {
-    if (!ai) {
-      throw new Error('Neither GROQ_API_KEY nor GEMINI_API_KEY succeeded for synthesis.');
-    }
+  // 2. Gemini gemini-4-hydrogen (Primary for Bengali sources; Failover for English sources)
+  if (!parsed && ai) {
     providerUsed = 'gemini';
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
@@ -328,10 +330,19 @@ Follow EVERY editorial guardrail strictly:
         },
       },
     });
-    if (!response.text) {
-      throw new Error('Gemini returned empty response for cluster synthesis.');
+    if (response.text) {
+      parsed = JSON.parse(response.text) as SynthesizedBriefing;
     }
-    parsed = JSON.parse(response.text) as SynthesizedBriefing;
+  }
+  if (!parsed && hasBnSource) {
+    providerUsed = 'groq';
+    parsed = await callGroqJson<SynthesizedBriefing>(
+      systemInstruction,
+      `${jsonContract}\n\nSynthesise the following verified publisher clippings:\n\n${sourcePayload}`,
+    );
+  }
+  if (!parsed) {
+    throw new Error('Neither GROQ_API_KEY nor GEMINI_API_KEY succeeded for synthesis.');
   }
 
   // Non-verbatim headline enforcement
@@ -355,15 +366,24 @@ Follow EVERY editorial guardrail strictly:
     }
   }
 
-  // Layer 2: Dedicated Chief Bengali Sub-Editor proofing pass (Groq -> Gemini failover)
-  const proofPrompt = `Proofread the following Bengali news JSON strictly against Paschimbanga Bangla Akademi orthography and Kolkata broadsheet মান্য চলিত রীতি. Fix any Bangladeshi spellings (গ্রেপ্তার->গ্রেফতার, ইসরায়েল->ইজরায়েল, মিয়ানমার->মায়ানমার, ভুয়া->ভুয়ো), archaic long-ঈ (সরকারী->সরকারি, জরুরী->জরুরি, শ্রেণী->শ্রেণি, দাবী->দাবি, তৈরী->তৈরি), Sadhu-bhasha verbs, or Hindi calques (বছরীয়->বছর বয়সী). Keep exact JSON keys ("headline_bn" and "summary_bn") and factual accuracy.\n\n${JSON.stringify({ headline_bn: parsed.headline_bn, summary_bn: parsed.summary_bn })}`;
+  // Layer 2: Senior Kolkata Bengali Editor transcreation pass (Gemini gemini-4-hydrogen primary -> Groq failover)
+  const proofPrompt = `You are a Senior Bengali News Editor at a top Kolkata daily (Anandabazar Patrika / Sangbad Pratidin desk).
+REWRITE and polish the Bengali news report below directly from the English factual report so it reads like natural, idiomatic West Bengal Bengali journalism (মান্য চলিত রীতি) — NEVER a literal word-for-word translation.
+STRICT RULES:
+1. Replace stiff machine-translation calques with natural Bengali idioms (e.g., "bullock cart" -> "গরুর গাড়ি" never "গরু টেনে গাড়ি"; "wedding services" -> "বিবাহ-আয়োজক সংস্থা" never "বিয়ে সেবা"; "online users" -> "নেটিজেনরা"; "45-year-old" -> "৪৫ বছর বয়সী" never "৪৫ বছরীয়"). Avoid clumsy verb repetition in the same sentence.
+2. Strictly follow Paschimbanga Bangla Akademi spelling: গ্রেফতার, ইজরায়েল, মায়ানমার, ভুয়ো, সরকারি, জরুরি, জানুয়ারি, ফেব্রুয়ারি, চাকরি, তৈরি, দাবি, শ্রেণি, বাড়ি, গাড়ি, পাখি, হাতি, খুশি.
+3. Accurate Kolkata proper-noun transliteration: Noida->নয়ডা, Yuva Sathi->যুবসাথী, Mumbai->মুম্বই, Lucknow->লখনউ, Bengaluru->বেঙ্গালুরু.
+4. Preserve factual accuracy and return ONLY valid JSON with exact keys "headline_bn" and "summary_bn" (brief, standard, detailed, what_happened, important_details, different_perspectives, what_happens_next).
+
+ENGLISH FACTUAL REPORT:
+${JSON.stringify({ headline_en: parsed.headline_en, summary_en: parsed.summary_en })}
+
+DRAFT BENGALI TO REWRITE:
+${JSON.stringify({ headline_bn: parsed.headline_bn, summary_bn: parsed.summary_bn })}`;
 
   try {
-    let proofed = await callGroqJson<Pick<SynthesizedBriefing, 'headline_bn' | 'summary_bn'>>(
-      'You are Chief Bengali Sub-Editor in Kolkata enforcing Paschimbanga Bangla Akademi spelling. Output valid JSON only.',
-      proofPrompt,
-    );
-    if (!proofed && ai) {
+    let proofed: Pick<SynthesizedBriefing, 'headline_bn' | 'summary_bn'> | null = null;
+    if (ai) {
       const proofResp = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
         contents: proofPrompt,
@@ -375,9 +395,17 @@ Follow EVERY editorial guardrail strictly:
         proofed = JSON.parse(proofResp.text) as Pick<SynthesizedBriefing, 'headline_bn' | 'summary_bn'>;
       }
     }
+    if (!proofed) {
+      proofed = await callGroqJson<Pick<SynthesizedBriefing, 'headline_bn' | 'summary_bn'>>(
+        'You are Senior Bengali Editor in Kolkata writing natural idiomatic West Bengal broadsheet Bengali. Output valid JSON only.',
+        proofPrompt,
+      );
+    }
     if (proofed && hasBengaliScript(proofed.headline_bn)) {
       parsed.headline_bn = proofed.headline_bn;
-      if (proofed.summary_bn) parsed.summary_bn = proofed.summary_bn;
+      if (proofed.summary_bn && typeof proofed.summary_bn === 'object') {
+        parsed.summary_bn = { ...parsed.summary_bn, ...proofed.summary_bn };
+      }
     }
   } catch {
     // Layer 3 deterministic orthography guarantees compliance below

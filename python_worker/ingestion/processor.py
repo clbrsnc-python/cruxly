@@ -280,18 +280,19 @@ def build_synthesis_prompt(cluster: list[RawArticle], genres: list[str]) -> str:
         if item.language == "hi":
             continue
         clippings.append(
-            f"[Source {idx}: {item.source_name} | Lang: {item.language} | Geo: {item.default_geography}]\n"
+            f"[Source {idx}: {item.source_name} | Lang: {item.language} | URL: {item.url}]\n"
             f"Headline: {item.title}\nExcerpt: {item.summary}"
         )
     joined = "\n\n".join(clippings)
     return (
         "Synthesise ONE unified factual bilingual (English + West Bengal Bengali) news report as strict JSON.\n"
         "RULES:\n"
-        "1. NEVER write newspaper-by-newspaper summaries.\n"
-        "2. English headline MUST be original (non-verbatim, <14 words).\n"
-        "3. Omit conflicting numeric/casualty figures rather than guessing.\n"
-        f"4. primary_genre MUST be strictly one of: {', '.join(genres)}.\n"
-        "5. BENGALI STANDARD (TOP PRIORITY): West Bengal Kolkata broadsheet prose (মান্য চলিত রীতি) "
+        "1. NEVER write newspaper-by-newspaper summaries. NEVER invent or hallucinate countries, states, assemblies, or people not explicitly named in the clippings.\n"
+        "2. GEOGRAPHY ACCURACY (CRITICAL): Determine geography ('State'|'National'|'International') and state_name STRICTLY from the actual place/country mentioned in the headline, excerpt, and URL (e.g., '/world/' or Israel/US/Europe -> 'International' with state_name=null). NEVER assume a Bengali newspaper article is about West Bengal unless West Bengal or a West Bengal city/institution is explicitly mentioned in the clipping.\n"
+        "3. English headline MUST be original (non-verbatim, <14 words) and strictly faithful to the named entities in the clipping.\n"
+        "4. Omit conflicting numeric/casualty figures rather than guessing.\n"
+        f"5. primary_genre MUST be strictly one of: {', '.join(genres)}.\n"
+        "6. BENGALI STANDARD (TOP PRIORITY): West Bengal Kolkata broadsheet prose (মান্য চলিত রীতি) "
         "following Paschimbanga Bangla Akademi spelling (গ্রেফতার, ইজরায়েল, মায়ানমার, ভুয়ো, সরকারি, "
         "জরুরি, জানুয়ারি, ফেব্রুয়ারি, চাকরি, তৈরি, দাবি, শ্রেণি, বাড়ি, গাড়ি, পাখি, হাতি, খুশি) and "
         "Kolkata proper-noun transliterations (Noida->নয়ডা never নোইডা, Yuva Sathi->যুবসাথী, "
@@ -310,29 +311,13 @@ def call_llm_json(
     prompt: str,
     groq_client: Groq | None,
     gemini_client: genai.Client | None,
+    prefer_gemini: bool = False,
 ) -> dict[str, Any]:
     errors: list[str] = []
 
-    # Primary: Groq open-weights models (120b -> 20b)
-    if groq_client:
-        for model_name in ("openai/gpt-oss-120b", "openai/gpt-oss-20b"):
-            try:
-                resp = groq_client.chat.completions.create(
-                    model=model_name,
-                    messages=[
-                        {"role": "system", "content": "You are Cruxly's Chief Bilingual Broadsheet Editor. Output valid JSON only."},
-                        {"role": "user", "content": prompt},
-                    ],
-                    response_format={"type": "json_object"},
-                )
-                content = resp.choices[0].message.content or ""
-                if content.strip():
-                    return json.loads(content)
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"Groq/{model_name}: {exc}")
-
-    # Failover: Gemini gemini-4-hydrogen
-    if gemini_client:
+    def try_gemini() -> dict[str, Any] | None:
+        if not gemini_client:
+            return None
         try:
             resp = gemini_client.models.generate_content(
                 model="gemini-4-hydrogen",
@@ -343,27 +328,73 @@ def call_llm_json(
                 return json.loads(resp.text)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"Gemini/gemini-4-hydrogen: {exc}")
+        return None
+
+    def try_groq() -> dict[str, Any] | None:
+        if not groq_client:
+            return None
+        for model_name in ("openai/gpt-oss-120b", "openai/gpt-oss-20b"):
+            try:
+                resp = groq_client.chat.completions.create(
+                    model=model_name,
+                    messages=[
+                        {"role": "system", "content": "You are Cruxly's Chief Bilingual Broadsheet Editor in Kolkata. Output valid JSON only."},
+                        {"role": "user", "content": prompt},
+                    ],
+                    response_format={"type": "json_object"},
+                )
+                content = resp.choices[0].message.content or ""
+                if content.strip():
+                    return json.loads(content)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"Groq/{model_name}: {exc}")
+        return None
+
+    if prefer_gemini:
+        result = try_gemini() or try_groq()
+    else:
+        result = try_groq() or try_gemini()
+
+    if result is not None:
+        return result
 
     raise RuntimeError("All AI providers failed: " + " | ".join(errors))
 
 
 def proof_bengali_layer2(
+    headline_en: str,
+    summary_en: dict[str, Any],
     headline_bn: str,
     summary_bn: dict[str, Any],
     groq_client: Groq | None,
     gemini_client: genai.Client | None,
 ) -> tuple[str, dict[str, Any]]:
     prompt = (
-        "Act as Chief Bengali Sub-Editor in Kolkata. Proofread the JSON below strictly against "
-        "Paschimbanga Bangla Akademi spelling and মান্য চলিত রীতি. Fix Bangladeshi orthography "
-        "(গ্রেপ্তার->গ্রেফতার, ইসরায়েল->ইজরায়েল, মিয়ানমার->মায়ানমার, ভুয়া->ভুয়ো), archaic long-ঈ "
-        "(সরকারী->সরকারি, জরুরী->জরুরি, শ্রেণী->শ্রেণি, দাবী->দাবি, তৈরী->তৈরি), Kolkata proper nouns "
-        "(নোইডা->নয়ডা, মুম্বাই->মুম্বই, লখনৌ->লখনউ), Sadhu-bhasha verbs, "
-        "and Hindi calques (বছরীয়->বছর বয়সী). Preserve ALL JSON keys and non-empty values.\n\n"
+        "You are a Senior Bengali News Editor at a top Kolkata daily (Anandabazar Patrika / Sangbad Pratidin desk).\n"
+        "REWRITE and polish the Bengali news report below directly from the English factual report so it reads like "
+        "natural, idiomatic, publication-grade West Bengal Bengali journalism (মান্য চলিত রীতি) — NOT a literal word-for-word translation.\n\n"
+        "STRICT EDITORIAL RULES:\n"
+        "1. Eliminate stiff English-to-Bengali calques and awkward phrasing:\n"
+        "   - Use natural Bengali compounds & idioms (e.g. 'bullock cart' -> 'গরুর গাড়ি' NEVER 'গরু টেনে গাড়ি'; "
+        "'wedding services' -> 'বিবাহ-আয়োজক সংস্থা' NEVER 'বিয়ে সেবা'; "
+        "'online users' -> 'নেটিজেনরা' or 'সোশ্যাল মিডিয়া ব্যবহারকারীরা'; "
+        "'45-year-old' -> '৪৫ বছর বয়সী' NEVER '৪৫ বছরীয়').\n"
+        "   - Avoid repeating the same verb/word twice in one sentence (e.g. 'ছড়িয়ে ... ছড়িয়ে দিয়েছে').\n"
+        "2. Paschimbanga Bangla Akademi spelling ONLY: গ্রেফতার (never গ্রেপ্তার), ইজরায়েল (never ইসরায়েল), "
+        "মায়ানমার (never মিয়ানমার), ভুয়ো (never ভুয়া), সরকারি, জরুরি, জানুয়ারি, ফেব্রুয়ারি, চাকরি, তৈরি, দাবি, শ্রেণি, বাড়ি, গাড়ি, পাখি, হাতি, খুশি.\n"
+        "3. Accurate Kolkata proper-noun transliteration: Noida->নয়ডা (never নোইডা), Yuva Sathi->যুবসাথী, "
+        "Mumbai->মুম্বই, Lucknow->লখনউ, Bengaluru->বেঙ্গালুরু.\n"
+        "4. Preserve factual accuracy from the English report (do not invent facts) and return ONLY valid JSON with exact keys: "
+        '{"headline_bn": "...", "summary_bn": {"brief": "...", "standard": "...", "detailed": "...", '
+        '"what_happened": "...", "important_details": "...", "different_perspectives": "...", "what_happens_next": "..."}}.\n\n'
+        "ENGLISH FACTUAL REPORT:\n"
+        + json.dumps({"headline_en": headline_en, "summary_en": summary_en}, ensure_ascii=False)
+        + "\n\nDRAFT BENGALI TO REWRITE:\n"
         + json.dumps({"headline_bn": headline_bn, "summary_bn": summary_bn}, ensure_ascii=False)
     )
     try:
-        proofed = call_llm_json(prompt, groq_client, gemini_client)
+        # Prefer Gemini (gemini-4-hydrogen) for superior idiomatic West Bengal Bengali prose; failover to Groq
+        proofed = call_llm_json(prompt, groq_client, gemini_client, prefer_gemini=True)
         proofed_h = str(proofed.get("headline_bn", "")).strip()
         proofed_s = proofed.get("summary_bn")
         if has_bengali_script(proofed_h) and isinstance(proofed_s, dict):
@@ -539,10 +570,13 @@ def run_ingestion_cycle(max_clusters: int = 20) -> dict[str, int]:
 
             try:
                 prompt = build_synthesis_prompt(cluster, genres)
-                synth = call_llm_json(prompt, groq_client, gemini_client)
+                has_bn_source = any(a.language == "bn" for a in cluster)
+                synth = call_llm_json(prompt, groq_client, gemini_client, prefer_gemini=has_bn_source)
                 if synth.get("primary_genre") not in genres:
                     synth["primary_genre"] = genres[0]
                 bn_h, bn_s = proof_bengali_layer2(
+                    str(synth.get("headline_en", "")),
+                    dict(synth.get("summary_en") or {}),
                     str(synth.get("headline_bn", "")),
                     dict(synth.get("summary_bn") or {}),
                     groq_client,

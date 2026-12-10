@@ -16,11 +16,13 @@ BANGLA_AKADEMI_SPELLING_MAP: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?<![\u0980-\u09FF])নাস্তা(?![\u0980-\u09FF])"), "জলখাবার"),
     (re.compile(r"(?<![\u0980-\u09FF])গোসল(?![\u0980-\u09FF])"), "স্নান"),
     (re.compile(r"(?<![\u0980-\u09FF])দাওয়াত(?![\u0980-\u09FF])"), "আমন্ত্রণ"),
-    # Standard Kolkata broadsheet proper-noun transliterations
+    # Standard Kolkata broadsheet proper-noun transliterations & anti-calque fixes
     (re.compile(r"(?<![\u0980-\u09FF])নোইডা"), "নয়ডা"),
     (re.compile(r"(?<![\u0980-\u09FF])নইডা"), "নয়ডা"),
     (re.compile(r"(?<![\u0980-\u09FF])মুম্বাই"), "মুম্বই"),
     (re.compile(r"(?<![\u0980-\u09FF])লখনৌ"), "লখনউ"),
+    (re.compile(r"গরু টেনে গাড়ি"), "গরুর গাড়ি"),
+    (re.compile(r"বিয়ে সেবা"), "বিবাহ-আয়োজক সংস্থা"),
     # Archaic long-ঈ -> Modern Paschimbanga Bangla Akademi short-ই
     (re.compile(r"(?<![\u0980-\u09FF])সরকারী(?![\u0980-\u09FF])"), "সরকারি"),
     (re.compile(r"(?<![\u0980-\u09FF])বেসরকারী(?![\u0980-\u09FF])"), "বেসরকারি"),

@@ -14,11 +14,13 @@ export const BANGLA_AKADEMI_SPELLING_MAP: Array<[RegExp, string]> = [
   [/(?<![\u0980-\u09FF])গোসল(?![\u0980-\u09FF])/g, 'স্নান'],
   [/(?<![\u0980-\u09FF])দাওয়াত(?![\u0980-\u09FF])/g, 'আমন্ত্রণ'],
 
-  // Standard Kolkata broadsheet proper-noun transliterations
+  // Standard Kolkata broadsheet proper-noun transliterations & anti-calque fixes
   [/(?<![\u0980-\u09FF])নোইডা/g, 'নয়ডা'],
   [/(?<![\u0980-\u09FF])নইডা/g, 'নয়ডা'],
   [/(?<![\u0980-\u09FF])মুম্বাই/g, 'মুম্বই'],
   [/(?<![\u0980-\u09FF])লখনৌ/g, 'লখনউ'],
+  [/গরু টেনে গাড়ি/g, 'গরুর গাড়ি'],
+  [/বিয়ে সেবা/g, 'বিবাহ-আয়োজক সংস্থা'],
 
   // Archaic long-ঈ -> Modern Paschimbanga Bangla Akademi short-ই
   [/(?<![\u0980-\u09FF])সরকারী(?![\u0980-\u09FF])/g, 'সরকারি'],
