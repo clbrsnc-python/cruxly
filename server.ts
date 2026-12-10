@@ -705,15 +705,27 @@ async function startServer(): Promise<void> {
       const story = await getStoryById(req.params.id);
 
       if (story && story.status === 'published') {
-        const safeTitle = `${story.headline_en} — Cruxly`.replace(/"/g, '&quot;');
-        const safeDesc = (story.summary_en?.brief || 'Read deeper. Faster.').slice(0, 200).replace(/"/g, '&quot;');
-        const shareUrl = `${getAppUrl(req)}/story/${story.id}`;
-        const ogTags = `
-    <meta property="og:title" content="${safeTitle}" />
-    <meta property="og:description" content="${safeDesc}" />
-    <meta property="og:url" content="${shareUrl}" />
-    <meta property="og:image" content="${getAppUrl(req)}/assets/aistudio/cruxly_logo_c586d508.jpg" />`;
-        html = html.replace('<title>Cruxly — Read deeper. Faster.</title>', `<title>${safeTitle}</title>${ogTags}`);
+        const safeHeadline = story.headline_en.replace(/"/g, '&quot;');
+        const safeBrief = (story.summary_en?.brief || '').slice(0, 160).replace(/"/g, '&quot;');
+        const safeDesc = safeBrief
+          ? `Read deeper. Faster. — ${safeHeadline}: ${safeBrief}`
+          : `Read deeper. Faster. — ${safeHeadline}`;
+        const origin = getAppUrl(req);
+        const shareUrl = `${origin}/story/${story.id}`;
+        html = html
+          .replace('<title>Cruxly — Read deeper. Faster.</title>', `<title>${safeHeadline} — Cruxly</title>`)
+          .replace(
+            '<meta property="og:title" content="Cruxly" />',
+            '<meta property="og:title" content="Cruxly — Read deeper. Faster." />',
+          )
+          .replace(
+            '<meta property="og:description" content="Read deeper. Faster." />',
+            `<meta property="og:description" content="${safeDesc}" />\n    <meta property="og:url" content="${shareUrl}" />`,
+          )
+          .replace(
+            '<meta property="og:image" content="https://cruxly.pages.dev/assets/aistudio/cruxly_logo_c586d508.jpg" />',
+            `<meta property="og:image" content="${origin}/assets/aistudio/cruxly_logo_c586d508.jpg" />`,
+          );
       }
 
       if (!isProd && vite) {

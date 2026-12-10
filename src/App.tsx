@@ -85,7 +85,7 @@ export default function App() {
       ]);
       setSession(sess);
       setGenres(meta.genres);
-      setSourceNames(meta.sources.map((s) => s.name));
+      setSourceNames(meta.sources.filter((s) => s.is_active).map((s) => s.name));
       setPublicStories(pub.stories);
 
       if (sess.user) {

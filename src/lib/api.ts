@@ -236,6 +236,6 @@ export function buildWhatsAppShareUrl(story: StoryRecord, language: 'en' | 'bn' 
     language === 'bn' && story.summary_bn?.brief
       ? story.summary_bn.brief
       : story.summary_en?.brief || '';
-  const text = `*${headline}*\n\n${brief}\n\nRead full report on Cruxly — Read deeper. Faster.:\n${storyUrl}`;
+  const text = `*Cruxly*\nRead deeper. Faster.\n\n*${headline}*\n\n${brief}\n\n${storyUrl}`;
   return `https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;
 }

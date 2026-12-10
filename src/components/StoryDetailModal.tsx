@@ -40,6 +40,12 @@ export const StoryDetailModal: React.FC<StoryDetailModalProps> = ({
   const [issueFeedback, setIssueFeedback] = useState<string | null>(null);
   const [submittingIssue, setSubmittingIssue] = useState(false);
 
+  const [hydratedStory, setHydratedStory] = useState<StoryRecord | null>(story);
+
+  useEffect(() => {
+    setHydratedStory(story);
+  }, [story]);
+
   useEffect(() => {
     setDepth(!isApproved && summaryLength === 'detailed' ? 'standard' : summaryLength);
   }, [summaryLength, isApproved, story?.id]);
@@ -53,26 +59,47 @@ export const StoryDetailModal: React.FC<StoryDetailModalProps> = ({
       .getRelatedStories(story.id)
       .then((res) => setRelated(res.stories || []))
       .catch(() => setRelated([]));
+
+    if (!story.references || story.references.length === 0) {
+      api
+        .getStory(story.id)
+        .then((res) => {
+          if (res.story && res.story.id === story.id) {
+            setHydratedStory(res.story);
+          }
+        })
+        .catch(() => {
+          // Keep current story object
+        });
+    }
   }, [story?.id]);
 
-  if (!story) return null;
+  const activeStory = hydratedStory && story && hydratedStory.id === story.id ? hydratedStory : story;
+  if (!activeStory) return null;
 
   const effectiveMode: ReadingMode = isApproved ? readingMode : 'en';
-  const hasBn = Boolean(isApproved && story.headline_bn && story.summary_bn);
+  const bnFallback =
+    activeStory.summary_bn?.standard ||
+    activeStory.summary_bn?.brief ||
+    activeStory.summary_bn?.detailed ||
+    activeStory.summary_bn?.what_happened ||
+    activeStory.summary_bn?.important_details ||
+    '';
+  const hasBn = Boolean(isApproved && activeStory.headline_bn && bnFallback.trim());
 
   const activeEn =
     depth === 'brief'
-      ? story.summary_en.brief
-      : depth === 'detailed' && story.summary_en.detailed
-        ? story.summary_en.detailed
-        : story.summary_en.standard || story.summary_en.brief;
+      ? activeStory.summary_en.brief || activeStory.summary_en.standard || activeStory.summary_en.what_happened || ''
+      : depth === 'detailed' && activeStory.summary_en.detailed
+        ? activeStory.summary_en.detailed
+        : activeStory.summary_en.standard || activeStory.summary_en.brief || activeStory.summary_en.what_happened || '';
 
   const activeBn = hasBn
     ? depth === 'brief'
-      ? story.summary_bn!.brief
-      : depth === 'detailed' && story.summary_bn!.detailed
-        ? story.summary_bn!.detailed
-        : story.summary_bn!.standard || story.summary_bn!.brief
+      ? activeStory.summary_bn?.brief || bnFallback
+      : depth === 'detailed' && activeStory.summary_bn?.detailed
+        ? activeStory.summary_bn.detailed
+        : activeStory.summary_bn?.standard || bnFallback
     : '';
 
   async function handleSubmitIssue(e: React.FormEvent) {
@@ -100,14 +127,14 @@ export const StoryDetailModal: React.FC<StoryDetailModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 md:p-6"
       role="dialog"
       aria-modal="true"
-      aria-label={story.headline_en}
+      aria-label={activeStory.headline_en}
     >
       <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto border-2 border-[#D4AF37] bg-[#FBF9F4] text-[#1D120A] shadow-2xl">
         {/* Top Editorial Masthead Strip */}
         <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[#D4AF37]/60 bg-[#3C0612] px-5 py-3 text-[#FBF9F4]">
           <div className="text-xs font-bold tracking-[0.1em] text-[#F8E7B4] uppercase">
-            {story.primary_genre} • {story.geography}
-            {story.state_name ? ` (${story.state_name})` : ''} • {story.edition_slot} edition
+            {activeStory.primary_genre} • {activeStory.geography}
+            {activeStory.state_name ? ` (${activeStory.state_name})` : ''} • {activeStory.edition_slot} edition
           </div>
           <button
             type="button"
@@ -125,19 +152,19 @@ export const StoryDetailModal: React.FC<StoryDetailModalProps> = ({
             <div className={effectiveMode === 'bilingual' && hasBn ? 'grid grid-cols-1 gap-6 md:grid-cols-2' : ''}>
               {effectiveMode !== 'bn' || !hasBn ? (
                 <h1 className="font-editorial text-2xl leading-tight font-extrabold text-[#1D120A] md:text-3xl">
-                  {story.headline_en}
+                  {activeStory.headline_en}
                 </h1>
               ) : null}
               {hasBn && effectiveMode !== 'en' && (
                 <h2 lang="bn" className="font-bengali text-2xl leading-snug font-bold text-[#1D120A] md:text-[26px]">
-                  {story.headline_bn}
+                  {activeStory.headline_bn}
                 </h2>
               )}
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#5C4B3B]">
               <span>
-                Published: <strong>{formatIstTimestamp(story.published_at)}</strong>
-                {story.updated_at && ` • Updated: ${formatIstTimestamp(story.updated_at)}`}
+                Published: <strong>{formatIstTimestamp(activeStory.published_at)}</strong>
+                {activeStory.updated_at && ` • Updated: ${formatIstTimestamp(activeStory.updated_at)}`}
               </span>
               <div className="inline-flex border border-[#C8BFA8] bg-[#F4F1EA]">
                 {(['brief', 'standard', 'detailed'] as const).map((lvl) => {
@@ -165,12 +192,12 @@ export const StoryDetailModal: React.FC<StoryDetailModalProps> = ({
           </header>
 
           {/* 3. Optional Verified Image (only if publisher-safe URL + attribution exist) */}
-          {story.image_url && (
+          {activeStory.image_url && (
             <figure className="border border-[#C8BFA8] bg-[#EFE9DA] p-2">
-              <img src={story.image_url} alt={story.headline_en} className="max-h-80 w-full object-cover" />
-              {(story.image_credit || story.image_license) && (
+              <img src={activeStory.image_url} alt={activeStory.headline_en} className="max-h-80 w-full object-cover" />
+              {(activeStory.image_credit || activeStory.image_license) && (
                 <figcaption className="mt-1.5 text-xs italic text-[#4A3A2A]">
-                  Credit: {story.image_credit || 'Publisher'} {story.image_license ? `(${story.image_license})` : ''}
+                  Credit: {activeStory.image_credit || 'Publisher'} {activeStory.image_license ? `(${activeStory.image_license})` : ''}
                 </figcaption>
               )}
             </figure>
@@ -181,28 +208,28 @@ export const StoryDetailModal: React.FC<StoryDetailModalProps> = ({
             {(effectiveMode !== 'bn' || !hasBn) && (
               <div className="space-y-4">
                 <p className="text-[16px] leading-relaxed text-[#1D120A]">{activeEn}</p>
-                {story.summary_en.what_happened && (
+                {activeStory.summary_en.what_happened && (
                   <div className="border-t border-[#EFE9DA] pt-3">
                     <h3 className="text-xs font-bold tracking-wider text-[#7A1C24] uppercase">What Happened</h3>
-                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{story.summary_en.what_happened}</p>
+                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{activeStory.summary_en.what_happened}</p>
                   </div>
                 )}
-                {story.summary_en.important_details && (
+                {activeStory.summary_en.important_details && (
                   <div>
                     <h3 className="text-xs font-bold tracking-wider text-[#7A1C24] uppercase">Important Details</h3>
-                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{story.summary_en.important_details}</p>
+                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{activeStory.summary_en.important_details}</p>
                   </div>
                 )}
-                {isApproved && story.summary_en.different_perspectives && (
+                {isApproved && activeStory.summary_en.different_perspectives && (
                   <div>
                     <h3 className="text-xs font-bold tracking-wider text-[#7A1C24] uppercase">Different Perspectives</h3>
-                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{story.summary_en.different_perspectives}</p>
+                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{activeStory.summary_en.different_perspectives}</p>
                   </div>
                 )}
-                {isApproved && story.summary_en.what_happens_next && (
+                {isApproved && activeStory.summary_en.what_happens_next && (
                   <div>
                     <h3 className="text-xs font-bold tracking-wider text-[#7A1C24] uppercase">What Happens Next</h3>
-                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{story.summary_en.what_happens_next}</p>
+                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{activeStory.summary_en.what_happens_next}</p>
                   </div>
                 )}
               </div>
@@ -211,28 +238,28 @@ export const StoryDetailModal: React.FC<StoryDetailModalProps> = ({
             {hasBn && effectiveMode !== 'en' && (
               <div lang="bn" className={`font-bengali space-y-4 ${effectiveMode === 'bilingual' ? 'md:pl-6' : ''}`}>
                 <p className="text-[16px] leading-relaxed text-[#1D120A]">{activeBn}</p>
-                {story.summary_bn?.what_happened && (
+                {activeStory.summary_bn?.what_happened && (
                   <div className="border-t border-[#EFE9DA] pt-3">
                     <h3 className="text-xs font-bold text-[#7A1C24]">মূল ঘটনা</h3>
-                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{story.summary_bn.what_happened}</p>
+                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{activeStory.summary_bn.what_happened}</p>
                   </div>
                 )}
-                {story.summary_bn?.important_details && (
+                {activeStory.summary_bn?.important_details && (
                   <div>
                     <h3 className="text-xs font-bold text-[#7A1C24]">গুরুত্বপূর্ণ তথ্য</h3>
-                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{story.summary_bn.important_details}</p>
+                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{activeStory.summary_bn.important_details}</p>
                   </div>
                 )}
-                {story.summary_bn?.different_perspectives && (
+                {activeStory.summary_bn?.different_perspectives && (
                   <div>
                     <h3 className="text-xs font-bold text-[#7A1C24]">বিভিন্ন মত ও অবস্থান</h3>
-                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{story.summary_bn.different_perspectives}</p>
+                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{activeStory.summary_bn.different_perspectives}</p>
                   </div>
                 )}
-                {story.summary_bn?.what_happens_next && (
+                {activeStory.summary_bn?.what_happens_next && (
                   <div>
                     <h3 className="text-xs font-bold text-[#7A1C24]">পরবর্তী পদক্ষেপ</h3>
-                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{story.summary_bn.what_happens_next}</p>
+                    <p className="mt-1 text-[15px] leading-relaxed text-[#2B1E12]">{activeStory.summary_bn.what_happens_next}</p>
                   </div>
                 )}
               </div>
@@ -242,11 +269,11 @@ export const StoryDetailModal: React.FC<StoryDetailModalProps> = ({
           {/* 5. References (Collapsed by default; newspaper name + direct link ONLY; zero language labels) */}
           <details className="border border-[#C8BFA8] bg-[#F4F1EA] p-4">
             <summary className="flex cursor-pointer list-none items-center justify-between text-sm font-bold text-[#3C0612]">
-              <span>References ({story.references.length} original publisher links)</span>
+              <span>References ({activeStory.references.length} original publisher links)</span>
               <ChevronDown className="h-4 w-4 text-[#7A1C24]" />
             </summary>
             <ul className="mt-3 space-y-2 border-t border-[#C8BFA8] pt-3 text-sm">
-              {story.references.map((ref, i) => (
+              {activeStory.references.map((ref, i) => (
                 <li key={`${ref.article_url}-${i}`} className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <strong className="text-[#1D120A]">{ref.source_name}</strong>
@@ -275,7 +302,7 @@ export const StoryDetailModal: React.FC<StoryDetailModalProps> = ({
                 <>
                   <button
                     type="button"
-                    onClick={() => onToggleSave(story)}
+                    onClick={() => onToggleSave(activeStory)}
                     className={`inline-flex items-center gap-1.5 border px-4 py-2 text-sm font-bold ${
                       isSaved
                         ? 'border-[#0B2545] bg-[#0B2545] text-[#F8E7B4]'
@@ -287,7 +314,7 @@ export const StoryDetailModal: React.FC<StoryDetailModalProps> = ({
                   </button>
 
                   <a
-                    href={buildWhatsAppShareUrl(story, effectiveMode)}
+                    href={buildWhatsAppShareUrl(activeStory, effectiveMode)}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1.5 border border-[#C8BFA8] bg-[#EFE9DA] px-4 py-2 text-sm font-bold text-[#1D120A] hover:bg-[#E5DEC9]"

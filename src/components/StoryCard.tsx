@@ -33,13 +33,21 @@ export const StoryCard: React.FC<StoryCardProps> = ({
         ? story.summary_en.detailed
         : story.summary_en.standard || story.summary_en.brief;
 
-  const bnAvailable = Boolean(isApproved && story.headline_bn && story.summary_bn);
+  const bnBodyFallback =
+    story.summary_bn?.standard ||
+    story.summary_bn?.brief ||
+    story.summary_bn?.detailed ||
+    story.summary_bn?.what_happened ||
+    story.summary_bn?.important_details ||
+    '';
+
+  const bnAvailable = Boolean(isApproved && story.headline_bn && bnBodyFallback.trim());
   const bnText = bnAvailable
     ? effectiveLength === 'brief'
-      ? story.summary_bn!.brief
-      : effectiveLength === 'detailed' && story.summary_bn!.detailed
-        ? story.summary_bn!.detailed
-        : story.summary_bn!.standard || story.summary_bn!.brief
+      ? story.summary_bn?.brief || bnBodyFallback
+      : effectiveLength === 'detailed' && story.summary_bn?.detailed
+        ? story.summary_bn.detailed
+        : story.summary_bn?.standard || bnBodyFallback
     : '';
 
   const showBilingual = effectiveMode === 'bilingual' && bnAvailable;
