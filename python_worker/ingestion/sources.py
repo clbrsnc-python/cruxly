@@ -17,8 +17,8 @@ DEFAULT_GENRES: list[str] = [
     "Society & Civic Issues",
 ]
 
-# Permanently excluded per DPR editorial policy
-BLOCKED_SOURCES = {"abp ananda", "ganashakti"}
+# Permanently excluded per DPR editorial policy (ABP Ananda exempted in v2.0 alongside satellite channels)
+BLOCKED_SOURCES = {"ganashakti"}
 
 DPR_SOURCES = [
     {
@@ -154,6 +154,19 @@ DPR_SOURCES = [
         "is_active": False,
     },
     # Additional live-verified HTTP 200 official RSS sources (v2.0 Revised)
+    {
+        "id": "src-abp-ananda",
+        "name": "ABP Ananda",
+        "language": "bn",
+        "geography": "State",
+        "direct_rss_urls": [
+            "https://bengali.abplive.com/news/feed",
+            "https://bengali.abplive.com/states/west-bengal/feed",
+        ],
+        "legal_status": "approved",
+        "clearance_notes": "Direct official Bengali RSS verified (HTTP 200; robots.txt Allow: /). Exempted under v2.0 broadcast-digital policy.",
+        "is_active": True,
+    },
     {
         "id": "src-tv9-bangla",
         "name": "TV9 Bangla",

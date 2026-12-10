@@ -143,6 +143,21 @@ export const SEED_SOURCES: SourceRecord[] = [
     is_active: true,
   },
   {
+    id: 'src-abp-ananda',
+    name: 'ABP Ananda',
+    language: 'bn',
+    default_geography: 'State',
+    direct_rss_urls: [
+      'https://bengali.abplive.com/news/feed',
+      'https://bengali.abplive.com/states/west-bengal/feed',
+    ],
+    discovery_rss_urls: [],
+    direct_rss_status: '200_ok',
+    legal_status: 'approved',
+    clearance_notes: 'Direct official Bengali RSS verified (HTTP 200; robots.txt Allow: /). Exempted under v2.0 broadcast-digital policy.',
+    is_active: true,
+  },
+  {
     id: 'src-zee-24-ghanta',
     name: 'Zee 24 Ghanta',
     language: 'bn',
@@ -951,7 +966,7 @@ export async function createSource(
   actorEmail: string,
 ): Promise<SourceRecord> {
   const cleanName = input.name.trim();
-  if (/abp ananda|ganashakti/i.test(cleanName)) {
+  if (/ganashakti/i.test(cleanName)) {
     throw new Error('This source is permanently excluded under Cruxly editorial policy.');
   }
   const legalStatus = input.legal_status || 'pending_review';
