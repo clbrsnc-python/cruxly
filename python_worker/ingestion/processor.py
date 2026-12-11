@@ -19,6 +19,7 @@ import math
 import os
 import re
 import smtplib
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -86,7 +87,37 @@ def get_db_connection():
     dsn = os.getenv("DATABASE_URL")
     if not dsn:
         raise RuntimeError("DATABASE_URL environment variable is required.")
-    return psycopg2.connect(dsn)
+    last_err: Exception | None = None
+    for attempt in range(1, 4):
+        try:
+            return psycopg2.connect(
+                dsn,
+                connect_timeout=30,
+                keepalives=1,
+                keepalives_idle=30,
+                keepalives_interval=10,
+                keepalives_count=5,
+            )
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc
+            print(f"[DB RETRY {attempt}/3] Neon cold-start/connect failed: {exc}")
+            time.sleep(attempt * 3)
+    raise RuntimeError(f"Unable to connect to Neon PostgreSQL after 3 attempts: {last_err}")
+
+
+def ensure_conn(conn):
+    try:
+        if conn is None or conn.closed != 0:
+            return get_db_connection()
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1")
+        return conn
+    except Exception:  # noqa: BLE001
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return get_db_connection()
 
 
 def load_active_sources(conn) -> list[dict[str, Any]]:
@@ -269,7 +300,7 @@ def fetch_rss_articles(conn, sources: list[dict[str, Any]]) -> list[RawArticle]:
 
         for url in src.get("direct_rss_urls") or []:
             try:
-                resp = requests.get(url, headers=HTTP_HEADERS, timeout=15)
+                resp = requests.get(url, headers=HTTP_HEADERS, timeout=10)
                 resp.raise_for_status()
                 parsed = feedparser.parse(resp.content)
                 for entry in parsed.entries[:18]:
@@ -677,7 +708,12 @@ def run_ingestion_cycle(max_clusters: int = 20) -> dict[str, int]:
         else None
     )
     gemini_client = (
-        genai.Client(api_key=os.getenv("GEMINI_API_KEY")) if os.getenv("GEMINI_API_KEY") else None
+        genai.Client(
+            api_key=os.getenv("GEMINI_API_KEY"),
+            http_options=types.HttpOptions(timeout=45000),
+        )
+        if os.getenv("GEMINI_API_KEY")
+        else None
     )
 
     stats = {"fetched": 0, "published": 0, "flagged": 0, "queued_retry": 0, "pruned": 0}
@@ -744,6 +780,7 @@ def run_ingestion_cycle(max_clusters: int = 20) -> dict[str, int]:
                 synth["headline_bn"] = bn_h
                 synth["summary_bn"] = bn_s
 
+                conn = ensure_conn(conn)
                 status = persist_story(conn, synth, cluster, edition_slot)
                 if status == "published":
                     stats["published"] += 1
@@ -752,22 +789,27 @@ def run_ingestion_cycle(max_clusters: int = 20) -> dict[str, int]:
             except Exception as exc:  # noqa: BLE001
                 # Never publish error placeholders -> persist to ingestion_queue for retry
                 stats["queued_retry"] += 1
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        INSERT INTO ingestion_queue (raw_payload, attempts, last_error, status)
-                        VALUES (%s::jsonb, 1, %s, 'pending')
-                        """,
-                        (
-                            json.dumps(
-                                [{"source": a.source_name, "title": a.title, "url": a.url} for a in cluster],
-                                ensure_ascii=False,
+                try:
+                    conn = ensure_conn(conn)
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            """
+                            INSERT INTO ingestion_queue (raw_payload, attempts, last_error, status)
+                            VALUES (%s::jsonb, 1, %s, 'pending')
+                            """,
+                            (
+                                json.dumps(
+                                    [{"source": a.source_name, "title": a.title, "url": a.url} for a in cluster],
+                                    ensure_ascii=False,
+                                ),
+                                str(exc)[:400],
                             ),
-                            str(exc)[:400],
-                        ),
-                    )
-                conn.commit()
+                        )
+                    conn.commit()
+                except Exception as q_exc:  # noqa: BLE001
+                    print(f"[QUEUE WARN] Failed to log retry item: {q_exc}")
 
+        conn = ensure_conn(conn)
         stats["pruned"] = prune_expired_stories(conn)
 
         with conn.cursor() as cur:
